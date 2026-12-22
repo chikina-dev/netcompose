@@ -1,6 +1,8 @@
 class Netcompose < Formula
   desc "Run Compose services with static IPv4 addresses on Apple silicon"
   homepage "https://github.com/chikina-dev/netcompose"
+  url "https://github.com/chikina-dev/netcompose/releases/download/v0.1.0/netcompose-macos-arm64.tar.gz"
+  sha256 "ae47bd3fc115b7afce6ff3b7b1f5c709f4dbf05756179b9a32a48203767ba5da"
 
   head do
     url "https://github.com/chikina-dev/netcompose.git", branch: "main"
