@@ -1,3 +1,5 @@
+.DEFAULT_GOAL := build
+
 CONFIGURATION ?= debug
 SWIFT_FLAGS ?=
 SWIFT_BUILD = swift build -c $(CONFIGURATION) --disable-automatic-resolution $(SWIFT_FLAGS)
@@ -5,11 +7,17 @@ BIN_DIR = .build/$(CONFIGURATION)
 OUTPUT = .build/netcompose/$(CONFIGURATION)
 ARCHIVE = netcompose-macos-arm64.tar.gz
 
-.PHONY: build test integration lint package
+.PHONY: build compile test check integration lint package
+
+compile:
+	$(SWIFT_BUILD) $(BUILD_FLAGS)
+
+# swift test also builds the executable targets. Stage those binaries directly.
+build: compile
+check: test
 
 # Keep runnable binaries separate from SwiftPM's linker outputs.
-build:
-	$(SWIFT_BUILD) $(BUILD_FLAGS)
+build check:
 	@mkdir -p "$(OUTPUT)"
 	install -m 755 "$(BIN_DIR)/netcompose" "$(BIN_DIR)/netcomposed" "$(OUTPUT)"
 	lipo "$(OUTPUT)/netcompose" -verify_arch arm64

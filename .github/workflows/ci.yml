@@ -3,7 +3,13 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore: ['**/*.md']
   pull_request:
+    paths-ignore: ['**/*.md']
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -18,10 +24,17 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: xcodebuild -version
       - run: make lint
-      - run: make test
-      - run: make build
+      - name: Identify the toolchain
+        id: toolchain
+        run: |
+          xcodebuild -version | tee "$RUNNER_TEMP/xcode-version"
+          echo "build=$(awk '/Build version/ {print $3}' "$RUNNER_TEMP/xcode-version")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: .build
+          key: swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.build }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+      - run: make check
       - name: Validate examples
         run: |
           .build/netcompose/debug/netcompose -f Examples/two-node/compose.yml config

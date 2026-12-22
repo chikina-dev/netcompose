@@ -26,7 +26,10 @@ export NETCOMPOSE_HOME="$HOME/Library/Application Support/netcompose-dev"
 | --- | --- |
 | `make lint` | Swift の書式 |
 | `make test` | VM を使わないテスト |
+| `make check` | 通常テストと、テスト時に生成した実行ファイルの署名・検証 |
 | `make integration` | 専用の一時ディレクトリで VM を使うテスト |
+
+CI は Markdown だけの変更を除き、同じブランチや PR に次の push があると古い実行を停止します。SwiftPM のビルド結果は Xcode のビルド番号と `Package.swift`、`Package.resolved` が同じ間は再利用します。テストはキャッシュがあっても実行します。
 
 実機テストには起動済みの Apple Container、ローカルの `alpine:3.22`、空きサブネット `172.29.231.0/24` 〜 `172.29.233.0/24` と `172.29.237.0/24` 〜 `172.29.239.0/24` が必要です。Alpine は `container image pull alpine:3.22` で取得できます。
 
@@ -42,8 +45,10 @@ NETCOMPOSE_TEST_INTERNET=1 make integration  # NAT 経由の外部 TCP 接続
 
 1. `main` の対象コミットで CI が成功していることを確認し、実機テストを実行します。
 2. 対象コミットに `vX.Y.Z` 形式のタグを付けて push します。公開済みのタグは再利用しません。
-3. [Release](.github/workflows/release.yml) が通常テストと `make package` を実行し、Apple Silicon 用のアーカイブと SHA-256 を GitHub Releases に公開します。
+3. [Release](.github/workflows/release.yml) はタグと同じコミットの `main` CI が成功済みなら書式検査と通常テストを省略します。配布用の `make package` は毎回実行し、Apple Silicon 用のアーカイブと SHA-256 を GitHub Releases に公開します。
 4. [Homebrew](.github/workflows/homebrew.yml) が公開ファイルを検証し、[専用 tap の Formula](https://github.com/chikina-dev/homebrew-tap/blob/main/Formula/netcompose.rb) を更新します。`brew update` の後、配布版をインストールまたは更新して `brew test chikina-dev/tap/netcompose` で確認します。
+
+CI が実行中、失敗、キャンセルの場合は公開を止めます。成功後に Release を再実行してください。CI の記録がない場合と、手動の再実行で Makefile がタグと異なる場合は、Release 内で書式検査と通常テストを実行します。
 
 `make package` 単体では公開せず、`.build/` に配布物を作ります。現在の署名は Ad Hoc で、Developer ID 署名と Apple の公証は行いません。
 
