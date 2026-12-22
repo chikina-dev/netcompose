@@ -1,0 +1,22 @@
+name: pair
+x-common: &base
+  image: alpine:3.22
+  command: ["sleep", "3600"]
+services:
+  client:
+    <<: *base
+    networks: [lan]
+    environment:
+      MESSAGE: ${MESSAGE:-hello}
+    depends_on: [server]
+  server:
+    <<: *base
+    networks:
+      lan:
+        ipv4_address: 172.29.231.2
+networks:
+  lan:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.29.231.0/24

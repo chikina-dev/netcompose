@@ -1,0 +1,47 @@
+class Netcompose < Formula
+  desc "Run Compose services with static IPv4 addresses on Apple silicon"
+  homepage "https://github.com/chikina-dev/netcompose"
+  head "https://github.com/chikina-dev/netcompose.git", branch: "main"
+
+  depends_on xcode: ["26.2", :build]
+  depends_on arch: :arm64
+  depends_on macos: :tahoe
+
+  def install
+    system "make", "build", "CONFIGURATION=release", "SWIFT_FLAGS=--disable-sandbox -j #{ENV.make_jobs}"
+    bin.install ".build/netcompose/release/netcompose", ".build/netcompose/release/netcomposed"
+  end
+
+  def caveats
+    <<~EOS
+      Start Apple Container with `container system start` before starting netcompose.
+    EOS
+  end
+
+  service do
+    run [opt_bin/"netcomposed"]
+    keep_alive true
+    error_log_path var/"log/netcomposed.log"
+    stop_timeout 30
+  end
+
+  test do
+    (testpath/"compose.yml").write <<~YAML
+      name: smoke
+      services:
+        web:
+          image: alpine:3.22
+          networks:
+            lan:
+              ipv4_address: 172.29.231.2
+      networks:
+        lan:
+          ipam:
+            config:
+              - subnet: 172.29.231.0/24
+    YAML
+    assert_match "172.29.231.2", shell_output("#{bin}/netcompose config")
+    assert_match "com.apple.security.virtualization",
+                 shell_output("/usr/bin/codesign -d --entitlements - #{bin}/netcomposed 2>/dev/null")
+  end
+end

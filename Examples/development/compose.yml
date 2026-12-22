@@ -1,0 +1,14 @@
+name: development
+
+services:
+  web:
+    image: nginx:alpine
+    volumes:
+      - ./public:/usr/share/nginx/html:ro
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8080}:80"
+
+  client:
+    image: alpine:3.22
+    command: ["sleep", "3600"]
+    depends_on: [web]
