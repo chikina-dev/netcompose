@@ -1,0 +1,99 @@
+name: Release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: netcompose-release
+  cancel-in-progress: false
+
+env:
+  ARCHIVE: netcompose-macos-arm64.tar.gz
+
+jobs:
+  package:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check tag and main history
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          git merge-base --is-ancestor HEAD origin/main
+      - run: make lint
+      - run: make test
+      - run: make package
+      - uses: actions/upload-artifact@v7
+        with:
+          name: netcompose
+          path: |
+            .build/netcompose-macos-arm64.tar.gz
+            .build/netcompose-macos-arm64.tar.gz.sha256
+          if-no-files-found: error
+          include-hidden-files: true
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+      - uses: actions/download-artifact@v8
+        with:
+          name: netcompose
+      - name: Publish verified binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check "$ARCHIVE.sha256"
+          tag="$GITHUB_REF_NAME"
+          latest=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')
+          if [[ -n "$latest" && "$(printf '%s\n' "$tag" "$latest" | sort -V | tail -1)" != "$tag" ]]; then
+            echo "::error::Refusing to replace $latest with $tag"
+            exit 1
+          fi
+
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" "$ARCHIVE" "$ARCHIVE.sha256" --verify-tag \
+              --title "netcompose $tag" --generate-notes \
+              --notes "Apple Silicon · macOS 26+ · [Homebrew installation](https://github.com/$GITHUB_REPOSITORY#インストール)"
+          fi
+
+          # A retry must never publish a checksum for a different build.
+          gh release download "$tag" --pattern "$ARCHIVE" --dir published
+          cmp "$ARCHIVE" "published/$ARCHIVE"
+
+      - name: Update the Homebrew tap
+        run: |
+          formula=Formula/netcompose.rb
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$ARCHIVE"
+          digest=$(sha256sum "$ARCHIVE" | cut -d ' ' -f 1)
+          awk -v url="$url" -v sha="$digest" '
+            /^  (url|sha256) / { next }
+            { print }
+            /^  homepage / {
+              printf "  url \"%s\"\n  sha256 \"%s\"\n", url, sha
+            }
+          ' "$formula" > "$RUNNER_TEMP/netcompose.rb"
+          grep -Fxq "  sha256 \"$digest\"" "$RUNNER_TEMP/netcompose.rb"
+          cp "$RUNNER_TEMP/netcompose.rb" "$formula"
+          ruby -c "$formula"
+          git diff --exit-code --quiet -- "$formula" && exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add "$formula"
+          git commit -m "Update Homebrew formula to $GITHUB_REF_NAME"
+          git push origin HEAD:main

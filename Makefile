@@ -3,16 +3,28 @@ SWIFT_FLAGS ?=
 SWIFT_BUILD = swift build -c $(CONFIGURATION) --disable-automatic-resolution $(SWIFT_FLAGS)
 BIN_DIR = .build/$(CONFIGURATION)
 OUTPUT = .build/netcompose/$(CONFIGURATION)
+ARCHIVE = netcompose-macos-arm64.tar.gz
 
-.PHONY: build test integration lint
+.PHONY: build test integration lint package
 
 # Keep runnable binaries separate from SwiftPM's linker outputs.
 build:
 	$(SWIFT_BUILD) $(BUILD_FLAGS)
 	@mkdir -p "$(OUTPUT)"
 	install -m 755 "$(BIN_DIR)/netcompose" "$(BIN_DIR)/netcomposed" "$(OUTPUT)"
+	codesign --force --sign - "$(OUTPUT)/netcompose"
 	codesign --force --sign - --entitlements netcomposed.entitlements "$(OUTPUT)/netcomposed"
-	codesign --verify --strict "$(OUTPUT)/netcomposed"
+	codesign --verify --strict "$(OUTPUT)/netcompose" "$(OUTPUT)/netcomposed"
+
+package: CONFIGURATION = release
+package: build
+	lipo -verify_arch arm64 "$(OUTPUT)/netcompose"
+	lipo -verify_arch arm64 "$(OUTPUT)/netcomposed"
+	codesign -d --entitlements - "$(OUTPUT)/netcomposed" | grep -q com.apple.security.virtualization
+	"$(OUTPUT)/netcompose" -f Examples/two-node/compose.yml config >/dev/null
+	"$(OUTPUT)/netcomposed" --print-launch-agent | plutil -lint -
+	COPYFILE_DISABLE=1 tar -czf ".build/$(ARCHIVE)" -C "$(OUTPUT)" netcompose netcomposed
+	cd .build && shasum -a 256 "$(ARCHIVE)" > "$(ARCHIVE).sha256"
 
 test:
 	swift test -c $(CONFIGURATION) --disable-automatic-resolution $(SWIFT_FLAGS) --skip Integration

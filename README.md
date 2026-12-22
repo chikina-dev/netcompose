@@ -6,12 +6,12 @@ Apple Silicon Mac で、Compose 形式の YAML から Linux コンテナとネ�
 
 Apple Silicon 搭載の Mac と macOS 26 以降が必要です。[Apple Container](https://github.com/apple/container) が未導入なら、先に `brew install container` を実行してください。
 
-現在は Homebrew で `main` の開発版をビルドします。Xcode 26.2 以降を用意し、[Formula](Formula/netcompose.rb) の内容を確認してからインストールしてください。
+Homebrew は [GitHub Releases](https://github.com/chikina-dev/netcompose/releases) のビルド済みバイナリをインストールします。[Formula](Formula/netcompose.rb) を確認してから、このパッケージを信頼するよう設定してください。
 
 ```sh
 brew tap chikina-dev/netcompose https://github.com/chikina-dev/netcompose.git
 brew trust --formula chikina-dev/netcompose/netcompose
-brew install --HEAD chikina-dev/netcompose/netcompose
+brew install chikina-dev/netcompose/netcompose
 ```
 
 初回は Apple Container を起動して VM 用のイメージを取得します。最後のコマンドで netcompose を起動し、次回のログイン時にも自動で起動するようにします。
@@ -83,7 +83,8 @@ netcompose が管理する VM は `netcompose ps` で確認できます。Apple 
 
 ```sh
 brew services stop netcompose
-brew upgrade --fetch-HEAD netcompose
+brew update
+brew upgrade netcompose
 brew services start netcompose
 ```
 

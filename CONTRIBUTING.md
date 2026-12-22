@@ -9,7 +9,7 @@ make build
 .build/netcompose/debug/netcompose -f Examples/two-node/compose.yml config
 ```
 
-SwiftPM の生成物を `.build/netcompose/debug/` にコピーし、仮想化に必要な権限を付けてデーモンを署名します。Homebrew も同じターゲットを `CONFIGURATION=release` で使います。
+SwiftPM の生成物を `.build/netcompose/debug/` にコピーし、仮想化に必要な権限を付けてデーモンを署名します。開発版のソースビルドには `brew install --HEAD chikina-dev/netcompose/netcompose` も使えます。
 
 開発中のデーモンを試す場合は、[初回の準備](README.md#インストール) のうち Apple Container の起動と VM 用イメージの取得だけを行います。Homebrew 版とは別の保存先を使うため、次の2行を両方のターミナルで実行します。
 
@@ -38,6 +38,11 @@ NETCOMPOSE_TEST_LAUNCHD=1 make integration   # 一時 LaunchAgent の登録と�
 NETCOMPOSE_TEST_INTERNET=1 make integration  # NAT 経由の外部 TCP 接続
 ```
 
-## Homebrew
+## リリース
 
-このリポジトリは [Formula](Formula/netcompose.rb) を含む tap です。現在は `main` からの HEAD ビルドに対応します。Formula の変更時はインストール後に `brew test --HEAD chikina-dev/netcompose/netcompose` で設定の読み込みとデーモンの仮想化権限を検査できます。
+1. `main` の対象コミットで CI が成功していることを確認し、実機テストを実行します。
+2. 対象コミットに `vX.Y.Z` 形式のタグを付けて push します。公開済みのタグは再利用しません。
+3. [Release ワークフロー](.github/workflows/release.yml) が通常テストと `make package` を実行します。Apple Silicon 用のアーカイブと SHA-256 を GitHub Releases に公開し、公開ファイルを照合してから [Formula](Formula/netcompose.rb) を `main` で更新します。
+4. 更新後に `brew update` と `brew test chikina-dev/netcompose/netcompose` で配布版を確認します。
+
+`make package` 単体では公開せず、`.build/` に配布物を作ります。現在の署名は Ad Hoc で、Developer ID 署名と Apple の公証は行いません。
