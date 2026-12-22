@@ -46,3 +46,5 @@ NETCOMPOSE_TEST_INTERNET=1 make integration  # NAT 経由の外部 TCP 接続
 4. 更新後に `brew update` と `brew test chikina-dev/netcompose/netcompose` で配布版を確認します。
 
 `make package` 単体では公開せず、`.build/` に配布物を作ります。現在の署名は Ad Hoc で、Developer ID 署名と Apple の公証は行いません。
+
+公開前にパッケージ作成で失敗した場合は、修正を `main` に入れ、Release の「Run workflow」で `main` と既存のタグを指定します。ソースはそのタグ、Makefile は実行時の `main` を使用します。公開済みのファイルは上書きしません。

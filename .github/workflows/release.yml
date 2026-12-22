@@ -3,6 +3,12 @@ name: Release
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to package with the current Makefile
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -13,6 +19,7 @@ concurrency:
 
 env:
   ARCHIVE: netcompose-macos-arm64.tar.gz
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   package:
@@ -25,7 +32,12 @@ jobs:
           persist-credentials: false
       - name: Check tag and main history
         run: |
-          [[ "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$GITHUB_REF" == refs/heads/main ]]
+            git checkout --detach "refs/tags/$TAG"
+            git restore --source="$GITHUB_SHA" -- Makefile
+          fi
           git merge-base --is-ancestor HEAD origin/main
       - run: make lint
       - run: make test
@@ -59,7 +71,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum --check "$ARCHIVE.sha256"
-          tag="$GITHUB_REF_NAME"
+          tag="$TAG"
           latest=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')
           if [[ -n "$latest" && "$(printf '%s\n' "$tag" "$latest" | sort -V | tail -1)" != "$tag" ]]; then
             echo "::error::Refusing to replace $latest with $tag"
@@ -79,7 +91,7 @@ jobs:
       - name: Update the Homebrew tap
         run: |
           formula=Formula/netcompose.rb
-          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$ARCHIVE"
+          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$ARCHIVE"
           digest=$(sha256sum "$ARCHIVE" | cut -d ' ' -f 1)
           awk -v url="$url" -v sha="$digest" '
             /^  (url|sha256) / { next }
@@ -95,5 +107,5 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add "$formula"
-          git commit -m "Update Homebrew formula to $GITHUB_REF_NAME"
+          git commit -m "Update Homebrew formula to $TAG"
           git push origin HEAD:main
