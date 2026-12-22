@@ -1,6 +1,6 @@
 # netcompose の開発
 
-Apple Silicon Mac、macOS 26 以降、Xcode 26.2 以降を使用します。以下はリポジトリのルートで実行します。
+Apple Silicon Mac と macOS 26 以降を使用します。CI と配布ビルドは Xcode 27.1 に固定しています。手元のバージョンは `xcodebuild -version` で確認できます。以下はリポジトリのルートで実行します。
 
 ## ビルド
 
