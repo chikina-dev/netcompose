@@ -63,15 +63,13 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: main
       - uses: actions/download-artifact@v8
         with:
           name: netcompose
       - name: Publish verified binaries
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           sha256sum --check "$ARCHIVE.sha256"
           tag="$TAG"
@@ -91,24 +89,8 @@ jobs:
           gh release download "$tag" --pattern "$ARCHIVE" --dir published
           cmp "$ARCHIVE" "published/$ARCHIVE"
 
-      - name: Update the Homebrew tap
-        run: |
-          formula=Formula/netcompose.rb
-          url="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$ARCHIVE"
-          digest=$(sha256sum "$ARCHIVE" | cut -d ' ' -f 1)
-          awk -v url="$url" -v sha="$digest" '
-            /^  (url|sha256) / { next }
-            { print }
-            /^  homepage / {
-              printf "  url \"%s\"\n  sha256 \"%s\"\n", url, sha
-            }
-          ' "$formula" > "$RUNNER_TEMP/netcompose.rb"
-          grep -Fxq "  sha256 \"$digest\"" "$RUNNER_TEMP/netcompose.rb"
-          cp "$RUNNER_TEMP/netcompose.rb" "$formula"
-          ruby -c "$formula"
-          git diff --exit-code --quiet -- "$formula" && exit 0
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add "$formula"
-          git commit -m "Update Homebrew formula to $TAG"
-          git push origin HEAD:main
+  homebrew:
+    needs: publish
+    uses: ./.github/workflows/homebrew.yml
+    secrets:
+      HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}

@@ -4,23 +4,25 @@ Apple Silicon Mac で、Compose 形式の YAML から Linux コンテナとネ�
 
 ## インストール
 
-Apple Silicon 搭載の Mac と macOS 26 以降が必要です。[Apple Container](https://github.com/apple/container) が未導入なら、先に `brew install container` を実行してください。
+Apple Silicon 搭載の Mac と macOS 26 以降が必要です。Homebrew の通常版は[ビルド済みバイナリ](https://github.com/chikina-dev/netcompose/releases/latest)を使うため、Xcode は不要です。
 
-Homebrew は [GitHub Releases](https://github.com/chikina-dev/netcompose/releases) のビルド済みバイナリをインストールします。[Formula](Formula/netcompose.rb) を確認してから、このパッケージを信頼するよう設定してください。
+[Apple Container](https://github.com/apple/container) が未導入なら、先に `brew install container` を実行してください。
 
 ```sh
-brew tap chikina-dev/netcompose https://github.com/chikina-dev/netcompose.git
-brew trust --formula chikina-dev/netcompose/netcompose
-brew install chikina-dev/netcompose/netcompose
+brew install chikina-dev/tap/netcompose
 ```
 
-初回は Apple Container を起動して VM 用のイメージを取得します。最後のコマンドで netcompose を起動し、次回のログイン時にも自動で起動するようにします。
+### 初回の準備
+
+Apple Container を起動し、VM の初期化用イメージを取得してからデーモンを起動します。
 
 ```sh
 container system start
 container image pull ghcr.io/apple/containerization/vminit:0.53.0
 brew services start netcompose
 ```
+
+ログイン時の自動起動が不要なら、最後の行を `brew services run netcompose` に変更してください。
 
 ## 固定 IP で2台をつなぐ
 
@@ -79,7 +81,7 @@ netcompose down
 
 netcompose が管理する VM は `netcompose ps` で確認できます。Apple Container の `container ls` とは管理が独立しています。
 
-## 更新と停止
+## 更新と削除
 
 ```sh
 brew services stop netcompose
@@ -88,6 +90,6 @@ brew upgrade netcompose
 brew services start netcompose
 ```
 
-アンインストールする場合はサービスを停止し、`brew uninstall netcompose` を実行します。データは `~/Library/Application Support/netcompose` に残ります。
+削除する場合はサービスを停止し、`brew uninstall netcompose` を実行します。`~/Library/Application Support/netcompose` のデータは残ります。
 
 [開発とテスト](CONTRIBUTING.md)
