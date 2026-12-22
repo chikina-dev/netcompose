@@ -24,7 +24,7 @@ public struct AppleRuntime: Runtime {
         try await catalog.bootstrap(layout: layout)
         let initImage = try await catalog.store.get(reference: ImageCatalog.initImage)
 
-        let disk = home.appendingPathComponent("vminit-0.53.0.ext4")
+        let disk = home.appendingPathComponent("vminit-\(ImageCatalog.initVersion).ext4")
         if !fm.fileExists(atPath: disk.path) {
             let temp = home.appendingPathComponent(".init-\(UUID()).ext4")
             defer { try? fm.removeItem(at: temp) }

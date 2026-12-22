@@ -14,11 +14,12 @@ brew install chikina-dev/tap/netcompose
 
 ### 初回の準備
 
-Apple Container を起動し、VM の初期化用イメージを取得してからデーモンを起動します。
+Apple Container と netcompose を起動します。VM の初期化用イメージはローカルから取り込めない場合に自動でダウンロードし、次回から再利用します。
+
+> v0.1.0 を使う場合は、自動取得に未対応のため[旧版の初回手順](https://github.com/chikina-dev/netcompose/blob/4a9d424c14e0b8c421a37e7881b5476268653956/README.md#初回の準備)に従ってください。
 
 ```sh
 container system start
-container image pull ghcr.io/apple/containerization/vminit:0.53.0
 brew services start netcompose
 ```
 

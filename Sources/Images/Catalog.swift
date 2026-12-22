@@ -7,7 +7,8 @@ import Foundation
 // The daemon serializes store mutations with image resolution and VM creation.
 // Each batch shares the content-addressed blobs but has its own reference map.
 public struct ImageCatalog: Sendable {
-    public static let initImage = "ghcr.io/apple/containerization/vminit:0.53.0"
+    public static let initVersion = "0.53.0"
+    public static let initImage = "ghcr.io/apple/containerization/vminit:\(initVersion)"
     public let store: ImageStore
 
     private let content: LocalContentStore
@@ -19,22 +20,13 @@ public struct ImageCatalog: Sendable {
         store = try ImageStore(path: path, contentStore: content)
     }
 
-    public func bootstrap(layout: URL?) async throws {
+    public func bootstrap(layout: URL?, container: any ContainerTool = InstalledContainer()) async throws {
         if let layout { _ = try await load(layout, bootstrap: true) }
+        guard try await store.getOrNil(reference: Self.initImage) == nil else { return }
 
-        if try await store.getOrNil(reference: Self.initImage) == nil {
-            try await transaction { batch in
-                let archive = batch.root.appendingPathComponent("vminit.tar")
-                try await InstalledContainer().run([
-                    "image", "save", "--platform", "linux/arm64", "--output", archive.path, Self.initImage,
-                ])
-
-                let images = try await batch.read(archive)
-                guard let image = images.first(where: { $0.reference == Self.initImage }) else {
-                    throw Problem("Missing \(Self.initImage) in export")
-                }
-                try await batch.publish([Self.initImage: image.descriptor], bootstrap: true)
-            }
+        try await transaction { batch in
+            let descriptor = try await batch.resolveInitImage(using: container)
+            try await batch.publish([Self.initImage: descriptor], bootstrap: true)
         }
     }
 
@@ -113,6 +105,36 @@ private struct Batch: ImageTransaction {
     let pending: ImageStore
     let live: ImageStore
     let builder: any Builder
+
+    func resolveInitImage(using container: any ContainerTool) async throws -> Descriptor {
+        let tag = ImageCatalog.initImage
+        let archive = root.appendingPathComponent("vminit.tar")
+
+        do {
+            try await container.run([
+                "image", "save", "--platform", "linux/arm64", "--output", archive.path, tag,
+            ])
+        } catch {
+            return try await fetchInitImage(tag, exportError: error)
+        }
+
+        // A successful export must be valid. Never mask a corrupt archive with a download.
+        let images = try await read(archive)
+        guard let image = images.first(where: { $0.reference == tag }) else {
+            throw Problem("Missing \(tag) in export")
+        }
+        return image.descriptor
+    }
+
+    private func fetchInitImage(_ tag: String, exportError: Error) async throws -> Descriptor {
+        do {
+            guard let descriptor = try await fetch(tag) else { throw Problem("Manifest not found: \(tag)") }
+            return descriptor
+        } catch {
+            throw Problem("Could not prepare \(tag). Apple Container: \(exportError)\nRegistry: \(error)")
+        }
+    }
+
 
     func read(_ source: URL) async throws -> [Containerization.Image] {
         var dir: ObjCBool = false

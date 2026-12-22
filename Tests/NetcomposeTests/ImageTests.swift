@@ -210,6 +210,31 @@ private actor FakeTool: ContainerTool {
 }
 
 
+@Test func missingInitArchiveDoesNotTriggerAnUnrelatedRegistryPull() async throws {
+    struct EmptyExport: ContainerTool {
+        func run(_ args: [String]) throws {
+            #expect(args.starts(with: ["image", "save"]))
+            #expect(args.last == ImageCatalog.initImage)
+        }
+    }
+
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let catalog = try ImageCatalog(path: home)
+
+    do {
+        try await catalog.bootstrap(layout: nil, container: EmptyExport())
+        Issue.record("An empty export must not be accepted")
+    } catch {
+        #expect(String(describing: error).contains("OCI input does not exist"))
+    }
+
+    #expect(try await catalog.store.getOrNil(reference: ImageCatalog.initImage) == nil)
+    let entries = try FileManager.default.contentsOfDirectory(atPath: home.path)
+    #expect(!entries.contains { $0.hasPrefix(".staging-") })
+}
+
+
 @Test func implicitLocalBuildNeverUsesRegistry() throws {
     let plan = try Compose.parse("name: lab\nservices:\n  web:\n    build: .")
     let build = try #require(plan.sources["web"]?.build)

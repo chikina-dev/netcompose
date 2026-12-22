@@ -11,7 +11,7 @@ make build
 
 SwiftPM の生成物を `.build/netcompose/debug/` にコピーし、仮想化に必要な権限を付けてデーモンを署名します。開発版のソースビルドには `brew install --HEAD chikina-dev/tap/netcompose` も使えます。
 
-開発中のデーモンを試す場合は、[初回の準備](README.md#初回の準備) のうち Apple Container の起動と VM 用イメージの取得だけを行います。Homebrew 版とは別の保存先を使うため、次の2行を両方のターミナルで実行します。
+開発中のデーモンを試す場合は、`container system start` で Apple Container を起動します。Homebrew 版とは別の保存先を使うため、次の2行を両方のターミナルで実行します。
 
 ```sh
 export PATH="$PWD/.build/netcompose/debug:$PATH"
@@ -33,7 +33,7 @@ export NETCOMPOSE_HOME="$HOME/Library/Application Support/netcompose-dev"
 追加の検証は必要なものだけ有効にします。
 
 ```sh
-NETCOMPOSE_TEST_REGISTRY=1 make integration  # 公開イメージの取得とビルド
+NETCOMPOSE_TEST_REGISTRY=1 make integration  # 初期化用イメージの自動取得・再利用とアプリの取得・ビルド
 NETCOMPOSE_TEST_LAUNCHD=1 make integration   # 一時 LaunchAgent の登録と解除
 NETCOMPOSE_TEST_INTERNET=1 make integration  # NAT 経由の外部 TCP 接続
 ```

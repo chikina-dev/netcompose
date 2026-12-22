@@ -1,7 +1,40 @@
+import Domain
 import Foundation
+import Images
 import Testing
 
 extension Integration {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["NETCOMPOSE_TEST_REGISTRY"] == "1"))
+    func downloadAndReuseInitImage() async throws {
+        actor EmptyLocalStore: ContainerTool {
+            var calls = [[String]]()
+
+            func run(_ args: [String]) throws {
+                calls.append(args)
+                throw Problem("No local vminit image")
+            }
+        }
+
+        let vm = try Sandbox()
+        let path = vm.home.appendingPathComponent("images")
+        let local = EmptyLocalStore()
+
+        let catalog = try ImageCatalog(path: path)
+        try await catalog.bootstrap(layout: nil, container: local)
+        #expect(try await catalog.store.getOrNil(reference: ImageCatalog.initImage) != nil)
+        #expect(try await catalog.list().isEmpty)
+
+        let reopened = try ImageCatalog(path: path)
+        try await reopened.bootstrap(layout: nil, container: local)
+        let calls = await local.calls
+        #expect(calls.count == 1)
+        #expect(calls.first?.last == ImageCatalog.initImage)
+
+        try vm.start()
+        #expect(try vm.cli("images").split(separator: "\n").count == 1)
+    }
+
+
     @Test func offlineImport() throws {
         let vm = try Sandbox()
         try vm.start()
