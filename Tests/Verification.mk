@@ -1,8 +1,8 @@
 .PHONY: verification-key models conformance extended regressions tools model-key verified check-evidence
 JAVA ?= java
-TLA2TOOLS_JAR ?= .build/tools/tla2tools.jar
+TLA2TOOLS_JAR ?= .build/tools/$(TLC_SHA256)/tla2tools.jar
 TLC_WORKERS ?= 1
-TLC_SHA256 = 9b36e67cd0e1200c7c9cb7cb33ee3b23ace9df55d15e90a9a939f04a5a771ea1
+TLC_SHA256 = 31fe0a81bb10c68f42b1a3fbfb9b3134122e866bfe6191869291b4d41a55191c
 TLC = "$(JAVA)" -Xmx512m -XX:+UseParallelGC -cp "$(abspath $(TLA2TOOLS_JAR))" tlc2.TLC -workers $(TLC_WORKERS) -noGenerateSpecTE
 MODEL_DIR = $(abspath .build/models)
 
