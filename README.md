@@ -6,15 +6,15 @@
 
 日本語 · [English](README.en.md)　|　[ドキュメント](https://chikina-dev.github.io/netcompose/) · [CLI](https://chikina-dev.github.io/netcompose/reference/cli.html) · [構成例](Examples/)
 
-netcompose は、Apple Silicon Mac で Linux コンテナを起動する CLI です。
-`compose.yml` に固定 IP を書くと、Mac からそのアドレスでコンテナに直接アクセスできます。
+netcompose は、[Apple の `container`](https://github.com/apple/container) と同じように、Mac 上で Linux コンテナを起動する CLI です。
+`compose.yml` にサービスごとの固定 IP と接続するネットワークを書いておけば、`netcompose up -d` でまとめて起動できます。
 
-たとえば、同じポート番号で動く Web サーバーを 2 台立ち上げて、IP アドレスで接続先を切り替えられます。
-コンテナごとに Mac 側のポート番号を変える必要はありません。
+たとえば、2 台の Web サーバーをどちらも 80 番ポートで動かし、Mac から `http://172.29.231.2/` と `http://172.29.231.3/` にアクセスできます。
+Mac 側にポート転送を設定する必要はありません。
 
-[Apple Containerization](https://github.com/apple/containerization) を使い、コンテナごとに軽量な Linux VM を起動します。
-ネットワークは NAT、ホスト限定、NIC なしから選べます。
-1 台の VM に複数の NIC を接続することもできます。
+`container` を使ったことがあれば、ログの表示やシェルの起動も同じ要領です。
+`netcompose logs web` でログを読み、`netcompose exec -it web sh` でシェルを開けます。
+Apple の `container` コマンドを別途インストールする必要はありません。
 
 ## インストール
 
@@ -75,6 +75,12 @@ curl http://172.29.231.2/
 - [Mac で編集した HTML を nginx で配信する](https://chikina-dev.github.io/netcompose/guide/development.html)
 - [対応する Compose YAML の項目](https://chikina-dev.github.io/netcompose/reference/compose.html)
 - [起動やネットワークの問題を調べる](https://chikina-dev.github.io/netcompose/guide/recovery.html)
+
+## Apple の container との関係
+
+どちらも [Apple Containerization](https://github.com/apple/containerization) を使って、コンテナごとに軽量な Linux VM を起動します。
+netcompose はイメージとコンテナを独自に管理します。
+ネットワークは NAT、ホスト限定、NIC なしから選べるほか、1 台の VM に複数の NIC を接続できます。
 
 ## 開発に参加する
 

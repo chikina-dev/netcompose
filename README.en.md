@@ -6,11 +6,11 @@
 
 [日本語](README.md) · English | [Documentation](https://chikina-dev.github.io/netcompose/en/) · [CLI](https://chikina-dev.github.io/netcompose/en/reference/cli.html) · [Examples](Examples/)
 
-netcompose runs Linux containers on Apple silicon Macs. Assign a static IP in `compose.yml` and connect to that address directly from macOS.
+Like [Apple’s `container`](https://github.com/apple/container), netcompose runs Linux containers on your Mac. Define each service’s static IP and networks in `compose.yml`, then start the whole project with `netcompose up -d`.
 
-For example, you can run two web servers on port 80 and choose between them by IP address. Neither server needs a separate port on the Mac.
+For example, two web servers can both listen on port 80. Open `http://172.29.231.2/` and `http://172.29.231.3/` directly from macOS without setting up port forwarding.
 
-Each container runs in a lightweight Linux VM using [Apple Containerization](https://github.com/apple/containerization). Choose NAT, host-only networking or no NIC. A VM can also join several networks through separate interfaces.
+If you’ve used `container`, commands such as `netcompose logs web` and `netcompose exec -it web sh` will feel familiar. You can use netcompose without installing Apple’s CLI.
 
 ## Installation
 
@@ -67,6 +67,10 @@ Run `netcompose down` to remove the container, its writable layer and its logs. 
 - [Serve local HTML with nginx](https://chikina-dev.github.io/netcompose/en/guide/development.html)
 - [Supported Compose YAML fields](https://chikina-dev.github.io/netcompose/en/reference/compose.html)
 - [Troubleshoot startup and networking](https://chikina-dev.github.io/netcompose/en/guide/recovery.html)
+
+## How netcompose relates to Apple’s container
+
+Both tools use [Apple Containerization](https://github.com/apple/containerization) to run each container in a lightweight Linux VM. netcompose manages its own images and containers. Choose NAT, host-only networking or no NIC. A VM can also join several networks through separate interfaces.
 
 ## Contributing
 

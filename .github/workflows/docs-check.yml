@@ -3,9 +3,9 @@ on:
   workflow_call:
   push:
     branches: [main]
-    paths: ['docs/**', 'CONTRIBUTING.md', 'README*.md', 'Examples/**', '.github/workflows/docs*.yml']
+    paths: ['docs/**', 'ci/docs.sh', 'CONTRIBUTING.md', 'README*.md', 'Examples/**', '.github/workflows/docs*.yml']
   pull_request:
-    paths: ['docs/**', 'CONTRIBUTING.md', 'README*.md', 'Examples/**', '.github/workflows/docs*.yml']
+    paths: ['docs/**', 'ci/docs.sh', 'CONTRIBUTING.md', 'README*.md', 'Examples/**', '.github/workflows/docs*.yml']
 
 permissions:
   contents: read
@@ -13,9 +13,6 @@ permissions:
 jobs:
   site:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: docs
     steps:
       - uses: actions/checkout@v6
         with:
@@ -25,9 +22,7 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: docs/package-lock.json
-      - run: npm ci
-      - run: npm run check
-      - run: npm run build
+      - run: ci/docs.sh build
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
         with:
