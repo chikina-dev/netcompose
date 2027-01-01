@@ -56,7 +56,8 @@ verify-binaries:
 package: override CONFIGURATION = release
 package:
 	$(MAKE) build CONFIGURATION=release
-	COPYFILE_DISABLE=1 tar -czf ".build/$(ARCHIVE)" -C "$(OUTPUT)" netcompose netcomposed netcompose-networkd
+	install -m 644 LICENSE "$(OUTPUT)/LICENSE"
+	COPYFILE_DISABLE=1 tar -czf ".build/$(ARCHIVE)" -C "$(OUTPUT)" netcompose netcomposed netcompose-networkd LICENSE
 	cd .build && shasum -a 256 "$(ARCHIVE)" > "$(ARCHIVE).sha256"
 
 test:
@@ -78,8 +79,9 @@ verify-archive:
 	directory=$$(mktemp -d); trap 'rm -rf "$$directory"' EXIT; \
 	(cd .build && shasum -a 256 "$(ARCHIVE)" | cmp - "$(ARCHIVE).sha256"); \
 	tar -tzf ".build/$(ARCHIVE)" > "$$directory/contents"; \
-	printf '%s\n' netcompose netcomposed netcompose-networkd | cmp - "$$directory/contents"; \
+	printf '%s\n' netcompose netcomposed netcompose-networkd LICENSE | cmp - "$$directory/contents"; \
 	tar -xzf ".build/$(ARCHIVE)" -C "$$directory"; \
+	cmp LICENSE "$$directory/LICENSE"; \
 	$(MAKE) --no-print-directory verify-binaries OUTPUT="$$directory"; \
 	NETCOMPOSE_TEST_BIN="$$directory" swift test --disable-automatic-resolution --traits VMIntegration \
 		--filter 'Integration/Core/' $(SWIFT_FLAGS)

@@ -6,16 +6,11 @@ runs:
     - name: Check formatting and identify formal model inputs
       id: models
       shell: bash
-      run: |
-        make lint
-        key=$(make model-key)
-        echo "key=$key" >> "$GITHUB_OUTPUT"
+      run: ci/verify.sh models
     - uses: actions/cache@v6
       with:
         path: .build/verified-models/${{ steps.models.outputs.key }}
         key: tlc-${{ steps.models.outputs.key }}
     - name: Check Swift and TLC conformance
       shell: bash
-      run: |
-        make check
-        make check-evidence
+      run: ci/verify.sh check

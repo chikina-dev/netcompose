@@ -22,7 +22,7 @@ env:
   TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
-  package:
+  verify:
     runs-on: xcode-27
     permissions:
       actions: read
@@ -37,13 +37,7 @@ jobs:
           persist-credentials: false
       - run: xcodebuild -version
       - name: Check tag and main history
-        run: |
-          [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            [[ "$GITHUB_REF" == refs/heads/main ]]
-            git checkout --detach "refs/tags/$TAG"
-          fi
-          git merge-base --is-ancestor HEAD origin/main
+        run: ci/release.sh tag
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -53,28 +47,7 @@ jobs:
         id: reuse
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          sha=$(git rev-parse HEAD)
-          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
-          result=$(gh api "$runs?branch=main&event=push&head_sha=$sha&per_page=1" --jq '.workflow_runs[0] // {}')
-          status=$(jq -r '.conclusion // .status // "missing"' <<< "$result")
-          case "$status" in
-            success)
-              run=$(jq -r '.id' <<< "$result")
-              { git rev-parse HEAD; xcodebuild -version; swift --version; sw_vers -buildVersion; uname -m; } > "$RUNNER_TEMP/environment.txt"
-              if git diff --quiet HEAD -- Makefile &&
-                gh run download "$run" -n verification -D "$RUNNER_TEMP/baseline" &&
-                make check-evidence NETCOMPOSE_EVIDENCE="$RUNNER_TEMP/baseline" &&
-                cmp "$RUNNER_TEMP/environment.txt" "$RUNNER_TEMP/baseline/environment.txt"; then
-                echo "verified=true" >> "$GITHUB_OUTPUT"
-                echo "Reusing successful main CI for $sha"
-                exit 0
-              fi
-              echo "Verification evidence missing or build conditions changed"
-              ;;
-            missing) echo "No main CI run for $sha" ;;
-            *) echo "::error::CI for $sha is $status. Retry after it passes."; exit 1 ;;
-          esac
+        run: ci/release.sh reuse
       - uses: ./.github/actions/verify
         if: steps.reuse.outputs.verified != 'true'
         env:
@@ -84,23 +57,23 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NETCOMPOSE_SEED: ${{ github.run_id }}
           NETCOMPOSE_EXPLORE_SECONDS: '840'
-        run: |
-          set -euo pipefail
-          sha=$(git rev-parse HEAD)
-          proof="$RUNNER_TEMP/extended.txt"
-          { echo "$sha"; xcodebuild -version; swift --version; sw_vers -buildVersion; uname -m; make model-key; echo "$NETCOMPOSE_EXPLORE_SECONDS"; } > "$proof"
-          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
-          candidates=$(gh api "$runs?branch=main&head_sha=$sha&status=success&per_page=15" \
-            --jq '.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch") | .id' || true)
-          for run in $candidates; do
-            directory="$RUNNER_TEMP/extended-$run"
-            if gh run download "$run" -n verification -D "$directory" &&
-              cmp -s "$proof" "$directory/extended/complete.txt"; then
-              echo "Reusing extended exploration from CI run $run"
-              exit 0
-            fi
-          done
-          make extended
+        run: ci/release.sh extended
+
+  package:
+    runs-on: xcode-27
+    permissions:
+      contents: read
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: xcodebuild -version
+      - name: Check tag and main history
+        run: ci/release.sh tag
       - run: make package
       - name: Run core VM tests against the signed archive
         run: make verify-archive
@@ -116,12 +89,15 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: package
+    needs: [verify, package]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           name: netcompose
@@ -129,25 +105,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          sha256sum --check "$ARCHIVE.sha256"
-          tag="$TAG"
-          latest=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')
-          if [[ -n "$latest" && "$(printf '%s\n' "$tag" "$latest" | sort -V | tail -1)" != "$tag" ]]; then
-            echo "::error::Refusing to replace $latest with $tag"
-            exit 1
-          fi
-
-          if ! gh release view "$tag" >/dev/null 2>&1; then
-            gh release create "$tag" "$ARCHIVE" "$ARCHIVE.sha256" --verify-tag \
-              --title "netcompose $tag" --generate-notes \
-              --notes "Apple Silicon · macOS 26+ · [Homebrew installation](https://github.com/$GITHUB_REPOSITORY#インストール)"
-          fi
-
-          # A retry must never publish a checksum for a different build.
-          gh release download "$tag" --pattern "$ARCHIVE" --dir published
-          cmp "$ARCHIVE" "published/$ARCHIVE"
-
+        run: ci/release.sh publish
   homebrew:
     needs: publish
     uses: ./.github/workflows/homebrew.yml

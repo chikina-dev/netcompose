@@ -12,6 +12,8 @@ concurrency:
 
 jobs:
   build:
+    permissions:
+      contents: read
     uses: ./.github/workflows/docs-check.yml
 
   deploy:
@@ -32,15 +34,6 @@ jobs:
       - name: Require the latest stable version
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || github.ref_name }}
-        run: |
-          set -euo pipefail
-          stable=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            [[ "$TAG" == "$stable" ]]
-          else
-            [[ "$GITHUB_REF" == refs/heads/main ]]
-            git diff --exit-code "$stable" HEAD -- Sources Tests Specifications Package.swift Package.resolved Makefile
-          fi
+        run: ci/docs.sh stable
       - uses: actions/deploy-pages@v4
         id: publish

@@ -3,9 +3,9 @@ on:
   workflow_call:
   push:
     branches: [main]
-    paths: ['docs/**', 'CONTRIBUTING.md', 'Examples/**', '.github/workflows/docs*.yml']
+    paths: ['docs/**', 'CONTRIBUTING.md', 'README*.md', 'Examples/**', '.github/workflows/docs*.yml']
   pull_request:
-    paths: ['docs/**', 'CONTRIBUTING.md', 'Examples/**', '.github/workflows/docs*.yml']
+    paths: ['docs/**', 'CONTRIBUTING.md', 'README*.md', 'Examples/**', '.github/workflows/docs*.yml']
 
 permissions:
   contents: read

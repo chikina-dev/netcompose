@@ -29,27 +29,17 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - name: Check shell scripts
+        run: ci/check.sh
       - name: Select verification
         id: scope
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          case "$GITHUB_EVENT_NAME" in
-            schedule)
-              previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=schedule&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""')
-              if [[ "$previous" == "$GITHUB_SHA" ]]; then exit 0; fi
-              echo "extended=true" >> "$GITHUB_OUTPUT" ;;
-            workflow_dispatch) printf 'required=true\nextended=true\n' >> "$GITHUB_OUTPUT" ;;
-            *) echo "required=true" >> "$GITHUB_OUTPUT" ;;
-          esac
+        run: ci/verify.sh scope
       - name: Identify the toolchain
         if: steps.scope.outputs.required || steps.scope.outputs.extended
         id: toolchain
-        run: |
-          mkdir -p "$NETCOMPOSE_EVIDENCE"
-          xcodebuild -version | tee "$RUNNER_TEMP/xcode-version"
-          echo "build=$(awk '/Build version/ {print $3}' "$RUNNER_TEMP/xcode-version")" >> "$GITHUB_OUTPUT"
-          { git rev-parse HEAD; xcodebuild -version; swift --version; sw_vers -buildVersion; uname -m; } > "$NETCOMPOSE_EVIDENCE/environment.txt"
+        run: ci/verify.sh toolchain
       - uses: actions/cache@v6
         if: steps.toolchain.outputs.build
         with:
@@ -74,24 +64,13 @@ jobs:
           NETCOMPOSE_EVIDENCE: ${{ github.workspace }}/verification/extended
           NETCOMPOSE_SEED: ${{ github.run_id }}
           NETCOMPOSE_EXPLORE_SECONDS: '840'
-        run: |
-          make extended
-          { cat verification/environment.txt; make model-key; echo "$NETCOMPOSE_EXPLORE_SECONDS"; } > verification/extended/complete.txt
+        run: ci/verify.sh extended
       - name: Exercise Core on a virtualization-capable runner
         if: steps.scope.outputs.extended
-        run: |
-          if [[ "$(uname -m)" == arm64 && "$(sysctl -n kern.hv_support 2>/dev/null || true)" == 1 ]]; then
-            make integration SUITE=Core
-          else
-            echo "Core skipped because virtualization is unavailable. Release still requires Core." >> "$GITHUB_STEP_SUMMARY"
-          fi
+        run: ci/verify.sh core
       - name: Summarize lifecycle coverage
         if: always() && steps.toolchain.outputs.build
-        run: |
-          for summary in verification/*.summary verification/extended/*.summary; do
-            [[ -f "$summary" ]] || continue
-            sed 's/^/    /' "$summary" >> "$GITHUB_STEP_SUMMARY"
-          done
+        run: ci/verify.sh summary
       - uses: actions/upload-artifact@v7
         if: always() && steps.toolchain.outputs.build
         with:
