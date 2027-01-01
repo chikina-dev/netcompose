@@ -1,8 +1,12 @@
+import AppleRuntime
 import Domain
 import Foundation
+import NetworkAPI
 import Networking
 import Synchronization
 import Testing
+
+@testable import Orchestrator
 
 private final class Segment: NetworkSegment {
     let subnet: String
@@ -18,6 +22,19 @@ private final class Segment: NetworkSegment {
 
 
 private let a = Owner(project: "demo", service: "api")
+
+@Test func releaseRequiresTheCurrentAttachmentToBeRetired() async throws {
+    let manager = FakeRuntime().networks
+    let lease = try #require(try await manager.reserve([a: [Attachment(lan)]])[a])
+    let binding = NetworkBinding(lease)
+    try await manager.perform(.attach(binding))
+    try await manager.perform(.activate(binding))
+    await manager.release(lease)
+    #expect(try await manager.perform(.inspect).isActive(binding))
+    try await manager.perform(.detach(binding))
+    try await manager.perform(.release(lease))
+    #expect(try await manager.perform(.inspect).leases[a] == nil)
+}
 private let b = Owner(project: "demo", service: "db")
 private let lan = NetworkConfig(name: "lan", subnet: "172.29.231.0/24", internalOnly: true)
 private let wan = NetworkConfig(name: "wan", subnet: "172.29.232.0/24")
@@ -72,6 +89,62 @@ private let wan = NetworkConfig(name: "wan", subnet: "172.29.232.0/24")
     await manager.release(next)
     let last = try await manager.reserve([b: [Attachment(tiny)]])
     #expect(last[b]?.links.first?.ip == "10.1.2.2")
+}
+
+
+@Test(arguments: [true, false])
+func explicitSubnetsAreOpenedBeforeHostChosenSubnets(sameOwner: Bool) async throws {
+    let manual = NetworkConfig(name: "manual", subnet: "192.168.128.0/24", internalOnly: true)
+    let auto = NetworkConfig(name: "automatic", internalOnly: true)
+    let opened = Mutex([String]())
+    let manager = NetworkManager { config in
+        let subnet = opened.withLock { names -> String in
+            defer { names.append(config.name) }
+            if let subnet = config.subnet { return subnet }
+            return names.contains("manual") ? "192.168.129.0/24" : "192.168.128.0/24"
+        }
+        return Segment(subnet)
+    }
+
+    let leases = try await manager.reserve(
+        sameOwner
+            ? [a: [Attachment(auto), Attachment(manual)]]
+            : [a: [Attachment(auto)], b: [Attachment(manual)]]
+    )
+    #expect(opened.withLock { $0 } == ["manual", "automatic"])
+    #expect(leases[a]?.links.first?.ip == "192.168.129.2")
+    #expect(leases[a]?.links.first?.guest == "eth0")
+    let fixed = leases[sameOwner ? a : b]?.links.last
+    #expect(fixed?.ip == "192.168.128.2")
+    #expect(fixed?.guest == (sameOwner ? "eth1" : "eth0"))
+}
+
+
+@Test func restoreProtectsExplicitSubnetsAcrossProjectsWithoutSharingAddressReservations() async throws {
+    let manual = NetworkConfig(name: "lan", subnet: "192.168.128.0/24")
+    let auto = NetworkConfig(name: "lan")
+    let occupied = Mutex(false)
+    let manager = NetworkManager { config in
+        if let subnet = config.subnet {
+            occupied.withLock { $0 = true }
+            return Segment(subnet)
+        }
+        return Segment(occupied.withLock { $0 } ? "192.168.129.0/24" : "192.168.128.0/24")
+    }
+
+    let dynamic = Spec(image: "test", command: ["run"], networks: [Attachment(auto)])
+    let fixed = Spec(image: "test", command: ["run"], networks: [Attachment(manual, ip: "192.168.128.2")])
+    let results = await manager.restore([
+        ProjectSpec(name: "alpha", services: ["app": dynamic]),
+        ProjectSpec(name: "zulu", services: ["app": fixed]),
+    ])
+
+    let first = try #require(results[Owner(project: "alpha", service: "app")]).get()
+    let second = try #require(results[Owner(project: "zulu", service: "app")]).get()
+    #expect(first.links.first?.ip == "192.168.129.2")
+    #expect(second.links.first?.ip == "192.168.128.2")
+    await manager.release(first)
+    await manager.release(second)
 }
 
 
@@ -230,4 +303,70 @@ private let wan = NetworkConfig(name: "wan", subnet: "172.29.232.0/24")
     let replacement = try await manager.reserve([b: [Attachment(lan, ip: "172.29.231.9")]])
     names.register(b, links: try #require(replacement[b]).links)
     #expect(names.addresses(for: a)["db"] == "172.29.231.9")
+}
+
+
+@Test func automaticSubnetsSkipPersistedRangesAcrossProjectsAndReleaseSkippedHandles() async throws {
+    let held = Mutex(Set<String>())
+    let manager = NetworkManager { config in
+        let subnet = try held.withLock { occupied in
+            let candidates = ["192.168.128.0/24", "192.168.129.0/24", "192.168.130.0/24"]
+            let subnet = try #require(config.subnet ?? candidates.first { !occupied.contains($0) })
+            occupied.insert(subnet)
+            return subnet
+        }
+        return Segment(subnet) { _ = held.withLock { $0.remove(subnet) } }
+    }
+
+    let auto = NetworkConfig(name: "auto")
+    let fixed = NetworkConfig(name: "unused", subnet: "192.168.128.0/23")
+    let declaration = NetworkReservations([
+        "later": Spec(image: "app", command: [], networks: [Attachment(fixed)])
+    ])
+    let app = Spec(image: "app", command: [], networks: [Attachment(auto)])
+    let projects = [
+        ProjectSpec(name: "demo", services: ["api": app]), ProjectSpec(name: "other", services: [:]),
+    ]
+    let restored = await manager.restore(projects, reservations: ["other": declaration])
+    let lease = try #require(restored[a]).get()
+    #expect(lease.links.first?.ip == "192.168.130.2")
+    #expect(held.withLock { $0 } == ["192.168.130.0/24"])
+    await manager.release(lease)
+    #expect(held.withLock { $0.isEmpty })
+
+    let again = try #require(try await manager.reserve([b: [Attachment(auto)]])[b])
+    #expect(again.links.first?.ip == "192.168.130.2")
+    await manager.release(again)
+}
+
+
+@Test func repeatedAutomaticCandidateFailsClosedAndReleasesTheDraft() async throws {
+    let live = Mutex(0)
+    let manager = NetworkManager { _ in
+        live.withLock { $0 += 1 }
+        return Segment("192.168.128.0/24") { live.withLock { $0 -= 1 } }
+    }
+    let auto = NetworkConfig(name: "auto")
+    await manager.rememberSubnets(["192.168.128.0/25"], for: "other")
+    await #expect(throws: Problem.self) { try await manager.reserve([a: [Attachment(auto)]]) }
+    #expect(live.withLock { $0 } == 0)
+    await manager.rememberSubnets([], for: "other")
+    let lease = try #require(try await manager.reserve([a: [Attachment(auto)]])[a])
+    await manager.release(lease)
+    #expect(live.withLock { $0 } == 0)
+}
+
+
+@Test func temporaryBuildExclusionsEndOnFailure() async throws {
+    let manager = NetworkManager { _ in Segment("192.168.128.0/24") }
+    await manager.rememberSubnets(["10.0.0.0/24"], for: "other")
+    let fixture = RecoveryContractTests()
+    let daemon = try await fixture.makeDaemon(FakeRuntime(networkService: manager))
+    await #expect(throws: Problem.self) {
+        try await daemon.keepingAvailable(["192.168.128.0/24"]) {
+            #expect(await manager.reservedSubnets() == ["10.0.0.0/24", "192.168.128.0/24"])
+            throw Problem("Build failed")
+        }
+    }
+    #expect(await manager.reservedSubnets() == ["10.0.0.0/24"])
 }

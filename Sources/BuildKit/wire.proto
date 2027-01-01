@@ -1,0 +1,36 @@
+// Wire-compatible subset of moby/buildkit v0.35.2 control.proto,
+// worker.proto, ops.proto, upload/filesync BytesMessage and gRPC health.
+// Protobuf field numbers are the contract. RPC names are in Control and Session.
+syntax = "proto3";
+package netcompose.buildkit;
+option swift_prefix = "BK";
+message Empty {}
+message Chunk { bytes data = 1; }
+message Health { int32 status = 1; }
+message Platform { string architecture = 1; string os = 2; }
+message Worker { repeated Platform platforms = 3; }
+message Workers { repeated Worker record = 1; }
+message Version { string version = 2; }
+message Info { Version buildkit_version = 1; }
+message Exporter { string type = 1; map<string, string> attrs = 2; }
+message Solve {
+  string ref = 1;
+  string session = 5;
+  string frontend = 6;
+  map<string, string> frontend_attrs = 7;
+  repeated Exporter exporters = 13;
+}
+message StatusRequest { string ref = 1; }
+message Vertex { bool cached = 4; string error = 7; }
+message Log { bytes msg = 4; }
+message Status { repeated Vertex vertexes = 1; repeated Log logs = 3; }
+
+// tonistiigi/fsutil 4358837182c7. The local provider exposes one regular file.
+message Stat { string path = 1; uint32 mode = 2; int64 size = 5; }
+message Packet {
+  enum Kind { STAT = 0; REQ = 1; DATA = 2; FIN = 3; ERR = 4; }
+  Kind type = 1;
+  Stat stat = 2;
+  uint32 id = 3;
+  bytes data = 4;
+}

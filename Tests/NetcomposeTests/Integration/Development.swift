@@ -3,10 +3,10 @@ import Domain
 import Foundation
 import Testing
 
-extension Integration {
-    @Test func mountsNamesAndForwarding() throws {
+extension Integration.Core {
+    @Test func mountsNamesAndForwarding() async throws {
         let vm = try Sandbox()
-        try vm.start(vm.alpineArchive())
+        try vm.start(await vm.alpineArchive())
 
         let port = try reservePort()
         let message = vm.home.appendingPathComponent("input/message")
@@ -42,8 +42,15 @@ extension Integration {
         #expect(try !vm.cli("exec", "app", "cat", "/etc/hosts").contains(" private"))
         #expect(try !vm.cli("exec", "private", "cat", "/etc/hosts").contains(" app"))
 
+        try waitForListener(vm, port: 8080)
+        let startup = try vm.cli("exec", "app", "cat", "/tmp/startup-hosts")
+        let lines = startup.split(separator: "\n")
+        try #require(lines.contains("172.29.237.8 app"))
+        try #require(lines.contains { $0.hasPrefix("172.29.237.") && $0.hasSuffix(" client") })
+        try #require(!lines.contains { $0.hasSuffix(" private") })
         for _ in 0..<10 { try tcpEcho(port) }
         try vm.cli("exec", "-d", "app", "nc", "-u", "-l", "-p", "8081", "-e", "cat")
+        try waitForListener(vm, port: 8081)
         try udpEcho(port)
         try checkOtherProject(vm, port: port)
 
@@ -52,8 +59,10 @@ extension Integration {
         try checkFree(SOCK_DGRAM, port)
         try expectApp(vm, address: nil)
         try vm.cli("start", "app")
+        try waitForListener(vm, port: 8080)
         try tcpEcho(port)
         try vm.cli("restart", "app")
+        try waitForListener(vm, port: 8080)
         try tcpEcho(port)
 
         try project(port: port, address: 9).write(to: vm.file, atomically: true, encoding: .utf8)
@@ -66,7 +75,9 @@ extension Integration {
 
         try vm.stop()
         try vm.start()
+        try vm.waitForRunning("client", "app", "private")
         try expectApp(vm, address: "172.29.237.9")
+        try waitForListener(vm, port: 8080)
         try tcpEcho(port)
         #expect(try vm.cli("exec", "client", "cat", "/message") == "original")
 
@@ -101,7 +112,7 @@ private func project(port: UInt16, address: Int) -> String {
             bind: {create_host_path: false}
       app:
         <<: *base
-        command: [nc, -lk, -p, "8080", -e, cat]
+        command: [sh, -ec, 'cat /etc/hosts > /tmp/startup-hosts; exec nc -lk -p 8080 -e cat']
         networks:
           left: {ipv4_address: 172.29.237.\(address)}
         ports:
@@ -170,6 +181,10 @@ private func withSocket<T>(
     try #require(fd >= 0)
     defer { close(fd) }
 
+    var enabled: Int32 = 1
+    let size = socklen_t(MemoryLayout.size(ofValue: enabled))
+    try #require(setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, size) == 0)
+
     var timeout = timeval(tv_sec: 5, tv_usec: 0)
     let length = socklen_t(MemoryLayout<timeval>.size)
     try #require(setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, length) == 0)
@@ -210,6 +225,12 @@ private func checkFree(_ kind: Int32, _ port: UInt16) throws {
     try withSocket(kind, port, bind: true) { _ in }
 }
 
+private func waitForListener(_ vm: Sandbox, port: UInt16) throws {
+    try eventually {
+        try vm.cli("exec", "app", "netstat", "-ln").contains(":\(port) ")
+    }
+}
+
 private func tcpEcho(_ port: UInt16) throws {
     let payload = Data((0..<(128 * 1024)).map { UInt8(truncatingIfNeeded: $0) })
     try withSocket(SOCK_STREAM, port) { socket in
@@ -227,4 +248,102 @@ private func udpEcho(_ port: UInt16) throws {
             #expect(try socket.read(upToCount: data.count) == data)
         }
     }
+}
+
+
+extension Integration.Core {
+    @Test func stoppingPreservesExistingRelayOnly() async throws {
+        let vm = try Sandbox()
+        try vm.start(await vm.alpineArchive())
+        let port = try reservePort()
+        let control = vm.home.appendingPathComponent("control")
+        try FileManager.default.createDirectory(at: control, withIntermediateDirectories: false)
+        let signal = control.appendingPathComponent("stopping")
+        let release = control.appendingPathComponent("release")
+        try """
+        name: stop-access
+        services:
+          app:
+            image: alpine:3.22
+            command: [sh, -c, 'echo ready; exec nc -lk -p 8080 -e cat']
+            networks: [lan]
+            ports:
+              - "127.0.0.1:\(port):8080"
+              - "127.0.0.1:\(port):8081/udp"
+          web:
+            image: alpine:3.22
+            network_mode: none
+            depends_on: [app]
+            volumes: ["./control:/control"]
+            command:
+              - sh
+              - -c
+              - |
+                trap 'touch /control/stopping; while [ ! -f /control/release ]; do sleep 0.05; done; exit' TERM
+                touch /control/ready
+                while true; do sleep 0.05; done
+        networks:
+          lan:
+            internal: true
+            ipam: {config: [{subnet: 172.29.237.0/24}]}
+        """.write(to: vm.file, atomically: true, encoding: .utf8)
+
+        try vm.cli("up", "-d")
+        try waitForListener(vm, port: 8080)
+        try vm.cli("exec", "-d", "app", "nc", "-u", "-l", "-p", "8081", "-e", "cat")
+        try waitForListener(vm, port: 8081)
+        try eventually {
+            FileManager.default.fileExists(atPath: control.appendingPathComponent("ready").path)
+        }
+
+        try withSocket(SOCK_STREAM, port) { tcp in
+            try withSocket(SOCK_DGRAM, port) { udp in
+                try requireEcho(tcp, "a")
+                try requireEcho(udp, "b")
+                let stop = vm.command("netcompose", ["stop"])
+                try stop.run()
+                defer { try? Data().write(to: release) }
+                try eventually { FileManager.default.fileExists(atPath: signal.path) }
+
+                try #require(try vm.cli("ps").contains("app\tstopping"))
+                try #require(try vm.cli("logs", "app") == "ready")
+                try withSocket(SOCK_STREAM, port) { try requireClosedRelay($0, datagram: false) }
+                try withSocket(SOCK_DGRAM, port) { try requireClosedRelay($0, datagram: true) }
+                try requireEcho(tcp, "c")
+                try requireEcho(udp, "d")
+                try #require(stop.isRunning)
+
+                try Data().write(to: release)
+                try waitForExit(stop, timeout: 30)
+                try #require(stop.terminationStatus == 0)
+            }
+        }
+        try vm.cli("start", "app")
+        try waitForListener(vm, port: 8080)
+        try tcpEcho(port)
+        try vm.cli("down")
+    }
+}
+
+
+private func requireEcho(_ socket: FileHandle, _ text: String) throws {
+    let data = Data(text.utf8)
+    try socket.write(contentsOf: data)
+    try #require(try socket.read(upToCount: data.count) == data)
+}
+
+private func requireClosedRelay(_ socket: FileHandle, datagram: Bool) throws {
+    // The host listener may complete a TCP handshake before rejecting the relay.
+    let fd = socket.fileDescriptor
+    var byte: UInt8 = 65
+    if send(fd, &byte, 1, 0) != 1 {
+        try #require(errno == EPIPE || errno == ECONNRESET)
+        return
+    }
+    var event = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+    let ready = poll(&event, 1, datagram ? 200 : 800)
+    if datagram && ready == 0 { return }
+    try #require(ready == 1)
+    let count = recv(fd, &byte, 1, 0)
+    try #require(count == 0 || (count == -1 && (errno == ECONNRESET || errno == ECONNREFUSED)))
 }

@@ -1,18 +1,20 @@
 import Darwin
 import Domain
 import Foundation
+import Session
 import Synchronization
 
 public typealias StreamHandler = @Sendable (Request, SessionIO) async -> Int32
 
-private enum Packet: Codable {
+enum Packet: Codable {
+    case inputCredit(Int)
     case output(Data, stderr: Bool)
     case exit(Int32)
 }
 
 
 // One serialized writer per direction so header and payload cannot interleave.
-private final class Sender: Sendable {
+final class SessionSender: Sendable {
     let file: FileHandle
     private let closed = Mutex(false)
 
@@ -37,7 +39,7 @@ private final class Sender: Sendable {
 
 
 func startSession(_ request: Request, file: FileHandle, handler: StreamHandler?) throws {
-    let sender = try Sender(file.fileDescriptor)
+    let sender = try SessionSender(file.fileDescriptor)
     var unlimited = timeval()
     _ = setsockopt(
         file.fileDescriptor,
@@ -47,7 +49,14 @@ func startSession(_ request: Request, file: FileHandle, handler: StreamHandler?)
         socklen_t(MemoryLayout<timeval>.size)
     )
 
-    let channel = SessionIO { data, error in
+    let stdin: SessionStdin?
+    if request.supported, case .execute(_, true, _) = request.command {
+        stdin = SessionStdin { try sender.send(Packet.inputCredit($0)) }
+    } else {
+        stdin = nil
+    }
+
+    let channel = SessionIO(stdin: stdin) { data, error in
         for start in stride(from: 0, to: data.count, by: 65536) {
             try sender.send(Packet.output(data.dropFirst(start).prefix(65536), stderr: error))
         }
@@ -69,30 +78,16 @@ func startSession(_ request: Request, file: FileHandle, handler: StreamHandler?)
         if let handler, request.supported {
             code = await handler(request, channel)
         } else {
+            try? channel.write(
+                Data("Unsupported stream protocol. Update netcompose and restart netcomposed.\n".utf8),
+                true
+            )
             code = 1
         }
 
         try? sender.send(Packet.exit(code))
         sender.finish()
     }
-}
-
-
-private func forwardInput(to sender: Sender) -> Bool {
-    var bytes = [UInt8](repeating: 0, count: 16384)
-    let count = Darwin.read(STDIN_FILENO, &bytes, bytes.count)
-    if count < 0 && (errno == EINTR || errno == EAGAIN) { return true }
-
-    do {
-        if count > 0 {
-            try sender.send(SessionInput.bytes(Data(bytes.prefix(count))))
-            return true
-        }
-        try sender.send(SessionInput.eof)
-    } catch {
-        return false
-    }
-    return false
 }
 
 
@@ -108,61 +103,43 @@ extension Transport {
         try verifyPeer(fd)
 
         let reader = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
-        let sender = try Sender(fd)
-        defer { sender.finish() }
-        try sender.send(request)
-
-
-        var sources = [any DispatchSourceProtocol]()
-        let queue = DispatchQueue(label: "netcompose.stdin")
-        var original = termios()
-        var raw = false
+        let sender = try SessionSender(fd)
+        var pump: StdinPump?
         defer {
-            for source in sources { source.cancel() }
-            if raw { _ = tcsetattr(STDIN_FILENO, TCSANOW, &original) }
+            sender.finish()
+            pump?.stop()
         }
 
-        if case .execute(_, let interactive, let tty) = request.command {
-            if tty {
-                guard tcgetattr(STDIN_FILENO, &original) == 0 else {
-                    throw Problem("exec -t requires a terminal")
-                }
 
-                var mode = original
-                cfmakeraw(&mode)
-                guard tcsetattr(STDIN_FILENO, TCSANOW, &mode) == 0 else { throw socketError("terminal") }
-                raw = true
+        let queue = DispatchQueue(label: "netcompose.stdin")
+        var resizeSource: (any DispatchSourceSignal)?
+        defer { resizeSource?.cancel() }
 
-                let resize: @Sendable () -> Void = {
-                    var size = winsize()
-                    if ioctl(STDIN_FILENO, TIOCGWINSZ, &size) == 0 {
-                        try? sender.send(SessionInput.resize(size.ws_col, size.ws_row))
-                    }
+        if case .execute(_, true, _) = request.command {
+            pump = try StdinPump(queue: queue, sender: sender)
+        }
+        try sender.send(request)
+
+        if case .execute(_, _, true) = request.command {
+            let resize: @Sendable () -> Void = {
+                var size = winsize()
+                if ioctl(STDIN_FILENO, TIOCGWINSZ, &size) == 0 {
+                    try? sender.send(SessionInput.resize(size.ws_col, size.ws_row))
                 }
-                resize()
-                let signalSource = DispatchSource.makeSignalSource(signal: SIGWINCH, queue: queue)
-                signalSource.setEventHandler(handler: resize)
-                signalSource.activate()
-                sources.append(signalSource)
             }
-
-            var info = stat()
-            if interactive, fstat(STDIN_FILENO, &info) == 0, info.st_mode & S_IFMT == S_IFREG {
-                // A regular file need not produce another readiness event at EOF.
-                queue.async { while forwardInput(to: sender) {} }
-            } else if interactive {
-                let source = DispatchSource.makeReadSource(fileDescriptor: STDIN_FILENO, queue: queue)
-                source.setEventHandler {
-                    if !forwardInput(to: sender) { source.cancel() }
-                }
-                source.activate()
-                sources.append(source)
-            }
+            resize()
+            let signalSource = DispatchSource.makeSignalSource(signal: SIGWINCH, queue: queue)
+            signalSource.setEventHandler(handler: resize)
+            signalSource.activate()
+            resizeSource = signalSource
         }
 
 
         while true {
             switch try Frame.read(Packet.self, from: reader) {
+            case .inputCredit(let count):
+                guard let pump else { throw Problem("Unexpected stdin credit") }
+                try pump.grant(count)
             case .output(let bytes, let stderr): try onOutput(bytes, stderr)
             case .exit(let code): return code
             }

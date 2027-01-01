@@ -1,19 +1,24 @@
 import Domain
 import Foundation
+import Lifecycle
 import Network
 
 /// A VM owns the actual listeners. A failed batch releases every socket it opened.
 struct PublishedPorts: Sendable {
     private let listeners: [LoopbackListener]
 
-    static func open(_ ports: [PublishedPort], address: String?) async throws -> Self {
+    static func open(
+        _ ports: [PublishedPort],
+        address: String?,
+        publication: LaunchPublication
+    ) async throws -> Self {
         guard !ports.isEmpty else { return Self(listeners: []) }
         guard let address else { throw Problem("Port forwarding needs a network interface") }
 
         var listeners = [LoopbackListener]()
         for port in ports {
             do {
-                let listener = try LoopbackListener(port, address: address)
+                let listener = try LoopbackListener(port, address: address, publication: publication)
                 listeners.append(listener)
                 try await listener.start()
             } catch {
@@ -36,6 +41,7 @@ private final class LoopbackListener: @unchecked Sendable {
     private let queue = DispatchQueue(label: "netcompose.forward")
     private let listener: NWListener
     private let destination: NWEndpoint
+    private let publication: LaunchPublication
     private let transport: PublishedPort.Transport
 
     private var starting: CheckedContinuation<Void, Error>?
@@ -43,7 +49,8 @@ private final class LoopbackListener: @unchecked Sendable {
     private var closed = false
     private var connections = [UUID: RelayPair]()
 
-    init(_ port: PublishedPort, address: String) throws {
+    init(_ port: PublishedPort, address: String, publication: LaunchPublication) throws {
+        self.publication = publication
         guard let local = NWEndpoint.Port(rawValue: port.published),
             let remote = NWEndpoint.Port(rawValue: port.target)
         else { throw Problem("Invalid port") }
@@ -109,7 +116,7 @@ private final class LoopbackListener: @unchecked Sendable {
 
 
     private func accept(_ client: NWConnection) {
-        guard !closed, stopping.isEmpty else {
+        guard !closed, stopping.isEmpty, publication.acceptsConnections else {
             client.cancel()
             return
         }

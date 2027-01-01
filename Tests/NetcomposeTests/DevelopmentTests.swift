@@ -3,6 +3,22 @@ import Domain
 import Foundation
 import Testing
 
+@testable import AppleRuntime
+
+@Test(arguments: [Int32.min, -1, 0, 1])
+func invalidExecLeadersNeverProduceASignalTarget(_ pid: Int32) {
+    #expect(ExecGroupID(leader: pid, inode: 42) == nil)
+}
+
+
+@Test func execSignalRequiresTheOriginalGroupLeader() throws {
+    #expect(ExecGroupID(leader: 43, inode: 0) == nil)
+    let group = try #require(ExecGroupID(leader: 43, inode: 9001))
+    #expect(group.signalTarget(currentInode: 9001) == -43)
+    #expect(group.signalTarget(currentInode: 9002) == nil)
+}
+
+
 @Test func developmentOptionsNormalizeAndRoundTrip() throws {
     let short = """
         services:
@@ -96,4 +112,21 @@ func rejectsUnsupportedDevelopmentOptions(_ options: String) {
     #expect(mounts.filter(\.createHostPath).map(\.target) == ["/data"])
     #expect(try Compose.parse(Compose.render(project)) == project)
     #expect(!FileManager.default.fileExists(atPath: base.path))
+}
+
+
+@Test(arguments: [true, false])
+func bindMountChangesCompareTheActualPathBytes(changeSource: Bool) throws {
+    func config(_ name: String) -> BootConfig {
+        let source = changeSource ? "/tmp/\(name)" : "/tmp/input"
+        let target = changeSource ? "/input" : "/\(name)"
+        let mount = BindMount(source: source, target: target, readOnly: false, createHostPath: false)
+        let spec = Spec(image: "test", command: ["run"], mounts: [mount])
+        return BootConfig(spec: spec, digest: "same", arguments: ["run"])
+    }
+
+    let old = config("caf\u{00e9}")
+    let new = config("cafe\u{0301}")
+    #expect(!old.canReuse(new))
+    #expect(new.spec.differences(from: old.spec) == ["volumes"])
 }

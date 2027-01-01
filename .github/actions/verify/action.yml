@@ -1,0 +1,21 @@
+name: Verify lifecycle and package
+description: Check the current specification against the executable and its observed transitions.
+runs:
+  using: composite
+  steps:
+    - name: Check formatting and identify formal model inputs
+      id: models
+      shell: bash
+      run: |
+        make lint
+        key=$(make model-key)
+        echo "key=$key" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@v6
+      with:
+        path: .build/verified-models/${{ steps.models.outputs.key }}
+        key: tlc-${{ steps.models.outputs.key }}
+    - name: Check Swift and TLC conformance
+      shell: bash
+      run: |
+        make check
+        make check-evidence

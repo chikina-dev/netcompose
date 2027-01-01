@@ -1,96 +1,240 @@
 import Containerization
 import Domain
 import Foundation
-import Networking
+import Lifecycle
+@_spi(NetworkDriver) import NetworkAPI
 
-/// Each VM receives a dedicated, read-only file. A bind mount follows its inode,
-/// so changes must be written in place rather than by replacing the file.
-final class HostsFile: Sendable {
-    let owner: Owner
-    let links: [Link]
-    let mount: Mount
+/// Each VM has its own /run. vminitd writes the guest inode that the
+/// container sees through a read-only bind mount.
+actor HostsFile {
+    static let mount = Mount.any(
+        type: "bind",
+        source: "/run/netcompose-hosts",
+        destination: "/etc/hosts",
+        options: ["bind", "ro"]
+    )
 
-    private let folder: URL
-    private let handle: FileHandle
+    nonisolated let binding: NetworkBinding
+    private let write: @Sendable ([String: String]) async throws -> Void
+    private var sequence: UInt64?
+    private var writing: Task<Void, Error>?
+    private var applied: [String: String]?
 
-    init?(directory: URL, links: [BoundLink]) throws {
-        guard let first = links.first else { return nil }
-        owner = first.owner
-        self.links = links.map(\.link)
-
-        let folder = directory.appendingPathComponent(".hosts-\(UUID())")
-        let file = folder.appendingPathComponent("hosts")
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-
-        do {
-            try Data(Hosts.default.hostsFile.utf8).write(to: file, options: .withoutOverwriting)
-            try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
-            handle = try FileHandle(forWritingTo: file)
-        } catch {
-            try? FileManager.default.removeItem(at: folder)
-            throw error
+    init(binding: NetworkBinding, container: LinuxContainer) {
+        self.init(binding: binding) { records in
+            try await Self.write(records, to: container)
         }
-
-        self.folder = folder
-        mount = .share(source: file.path, destination: "/etc/hosts", options: ["ro"])
     }
 
-    deinit {
-        try? handle.close()
-        try? FileManager.default.removeItem(at: folder)
+    init(binding: NetworkBinding, write: @escaping @Sendable ([String: String]) async throws -> Void) {
+        self.binding = binding
+        self.write = write
     }
 
-    func write(_ records: [String: String]) throws {
+    fileprivate func update(_ delivery: ServiceDirectory.Delivery) async throws -> Bool {
+        guard delivery.recipient === self else { throw Problem("Guest hosts recipient changed") }
+        let next = delivery.sequence
+        let records = delivery.records
+        if let sequence {
+            if sequence > next { return false }
+            if sequence == next, let writing {
+                try await writing.value
+                return self.sequence == next && applied == records
+            }
+        }
+        sequence = next
+        let previous = writing
+        let task = Task {
+            _ = await previous?.result
+            if applied == records { return }
+            applied = nil
+            try await write(records)
+            applied = records
+        }
+        writing = task
+        defer { if sequence == next { writing = nil } }
+        try await task.value
+        return sequence == next && applied == records
+    }
+
+    /// A newer directory update can overtake the reply to activate. The
+    /// VM may mount this file only once the winning writer has completed.
+    func requireInstalled() async throws {
+        while let revision = sequence {
+            try await writing?.value
+            guard revision == sequence else { continue }
+            if applied != nil { return }
+            break
+        }
+        throw Problem("Guest hosts file not installed")
+    }
+
+    private static func write(_ records: [String: String], to container: LinuxContainer) async throws {
         var hosts = Hosts.default
         for (name, address) in records.sorted(by: { $0.key < $1.key }) {
             hosts.entries.append(.init(ipAddress: address, hostnames: [name]))
         }
+        let content = Data(hosts.hostsFile.utf8)
+        try await container.withVirtualMachineInstance { vm in
+            let agent = try await vm.dialAgent()
+            do {
+                guard let initd = agent as? Vminitd else { throw Problem("Missing VM file transfer agent") }
+                let listener = try vm.listen(UInt32.random(in: 1_000_000...2_000_000_000))
+                defer { try? listener.finish() }
 
-        let bytes = Data(hosts.hostsFile.utf8)
-        try handle.seek(toOffset: 0)
-        try handle.write(contentsOf: bytes)
-        try handle.truncate(atOffset: UInt64(bytes.count))
+                async let sending: Void = Self.send(content, on: listener)
+                try await initd.copy(
+                    direction: .copyIn,
+                    root: "/run",
+                    path: "/netcompose-hosts",
+                    vsockPort: listener.port,
+                    mode: 0o644
+                )
+                try await sending
+            } catch {
+                try? await agent.close()
+                throw error
+            }
+            try await agent.close()
+        }
+    }
+
+    private static func send(_ content: Data, on listener: VsockListener) async throws {
+        guard let socket = await listener.first(where: { _ in true }) else {
+            throw Problem("Guest did not connect for hosts update")
+        }
+        defer { try? socket.close() }
+        try listener.finish()
+        try socket.write(contentsOf: content)
     }
 }
 
 
-actor ServiceDirectory {
-    private var files = [Owner: HostsFile]()
-    private var names = ServiceNames()
+actor ServiceDirectory: GuestNames {
+    /// Replies to activate and detach carry directory bindings, even when
+    /// they omit the lease inventory included in a full inspection.
+    fileprivate struct Delivery: Sendable {
+        let id = UUID()
+        let recipient: HostsFile
+        let sequence: UInt64
+        let records: [String: String]
 
-    func join(_ file: HostsFile) throws {
-        guard files[file.owner] == nil else { throw Problem("Service already active: \(file.owner.service)") }
+        init?(_ snapshot: NetworkSnapshot, to file: HostsFile) {
+            let binding = file.binding
+            let owner = binding.lease.owner
+            guard snapshot.instance == binding.lease.instance,
+                snapshot.bindings[owner] == binding,
+                let records = snapshot.names[owner]
+            else { return nil }
 
-        var updated = names
-        updated.register(file.owner, links: file.links)
-        try file.write(updated.addresses(for: file.owner))
-
-        try publish(updated)
-        files[file.owner] = file
+            recipient = file
+            sequence = snapshot.sequence
+            self.records = records
+        }
     }
 
-    func leave(_ file: HostsFile) throws {
-        guard files[file.owner] === file else { return }
+    private struct Entry {
+        let file: HostsFile
+        var sequence: UInt64?
+        var pending: UUID?
 
-        var updated = names
-        updated.remove(file.owner)
-        try publish(updated, excluding: file.owner)
-        files.removeValue(forKey: file.owner)
+        mutating func begin(_ snapshot: NetworkSnapshot, to recipient: HostsFile) -> Delivery? {
+            guard file === recipient, let delivery = Delivery(snapshot, to: file) else { return nil }
+            if let sequence, delivery.sequence < sequence { return nil }
+            sequence = delivery.sequence
+            pending = delivery.id
+            return delivery
+        }
     }
 
-    private func publish(_ updated: ServiceNames, excluding removed: Owner? = nil) throws {
-        var changed = [HostsFile]()
+    private var entries = [Owner: Entry]()
+    private let networks: any NetworkService
+
+    init(_ networks: any NetworkService) { self.networks = networks }
+
+    var pending: [Owner: UUID] {
+        entries.compactMapValues { entry in entry.pending == nil ? nil : entry.file.binding.id }
+    }
+
+    func join(_ file: HostsFile) async throws {
+        let owner = file.binding.lease.owner
+        guard entries[owner] == nil else { throw Problem("Service already active: \(owner.service)") }
+        entries[owner] = Entry(file: file)
+        let current = try await networks.perform(.activate(file.binding))
+        try await publish(current, project: owner.project)
+        try await file.requireInstalled()
+        guard entries[owner]?.file === file else { throw Problem("Guest replaced during hosts setup") }
+    }
+
+    func leave(_ file: HostsFile) async {
+        let owner = file.binding.lease.owner
+        if entries[owner]?.file === file {
+            entries[owner] = nil
+        }
         do {
-            for (owner, file) in files where owner != removed {
-                let records = updated.addresses(for: owner)
-                guard records != names.addresses(for: owner) else { continue }
-                changed.append(file)
-                try file.write(records)
-            }
-            names = updated
+            try await detach(file.binding)
         } catch {
-            for file in changed { try? file.write(names.addresses(for: file.owner)) }
+            // The VM is already stopped. A lost owner must not keep it alive.
+            FileHandle.standardError.write(
+                Data("Network detach pending for \(owner.service): \(error)\n".utf8)
+            )
+        }
+    }
+
+    func detach(_ binding: NetworkBinding) async throws {
+        let project = binding.lease.owner.project
+        let state: NetworkSnapshot
+        do {
+            state = try await networks.perform(.detach(binding))
+        } catch {
+            // The peer may have applied the detach. Re-read before writing.
+            for owner in entries.keys where owner.project == project { entries[owner]?.pending = UUID() }
             throw error
         }
+        try await publish(state, project: project)
+    }
+
+    func refresh(_ owner: Owner, binding: UUID) async throws {
+        guard let entry = entries[owner], entry.file.binding.id == binding, entry.pending != nil else {
+            return
+        }
+        let file = entry.file
+        let state = try await networks.perform(.inspect)
+        guard state.isActive(file.binding) else {
+            throw Problem("Hosts binding no longer active: \(owner.service)")
+        }
+        try await deliver(state, to: file)
+    }
+
+    private func publish(_ state: NetworkSnapshot, project: String) async throws {
+        let recipients = entries.mapValues(\.file).filter { $0.key.project == project }
+        var failures = [String]()
+        await withTaskGroup(of: String?.self) { group in
+            for file in recipients.values {
+                group.addTask {
+                    do {
+                        try await self.deliver(state, to: file)
+                        return nil
+                    } catch { return String(describing: error) }
+                }
+            }
+            for await failure in group { if let failure { failures.append(failure) } }
+        }
+        if !failures.isEmpty { throw Problem(failures.sorted().joined(separator: ", ")) }
+    }
+
+    private func deliver(_ state: NetworkSnapshot, to file: HostsFile) async throws {
+        let owner = file.binding.lease.owner
+        guard let delivery = entries[owner]?.begin(state, to: file) else { return }
+        let applied = try await file.update(delivery)
+        guard applied, entries[owner]?.pending == delivery.id else { return }
+
+        // A successful write of an old directory is not convergence. A
+        // transaction may finish detaching a departed peer without calling
+        // leave again. Keep this recipient observable until that happens.
+        for (peer, binding) in state.bindings where peer.project == owner.project {
+            if state.names[peer] != nil, entries[peer]?.file.binding != binding { return }
+        }
+        entries[owner]?.pending = nil
     }
 }

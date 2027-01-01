@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing version tag to package with the current Makefile
+        description: Existing version tag to verify and package
         type: string
         required: true
 
@@ -42,31 +42,68 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             [[ "$GITHUB_REF" == refs/heads/main ]]
             git checkout --detach "refs/tags/$TAG"
-            git restore --source="$GITHUB_SHA" -- Makefile
           fi
           git merge-base --is-ancestor HEAD origin/main
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: make tools
       - name: Reuse main CI for the exact tagged commit
+        id: reuse
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha=$(git rev-parse HEAD)
           runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
-          status=$(gh api "$runs?branch=main&event=push&head_sha=$sha&per_page=1" \
-            --jq '.workflow_runs[0] | .conclusion // .status // "missing"')
+          result=$(gh api "$runs?branch=main&event=push&head_sha=$sha&per_page=1" --jq '.workflow_runs[0] // {}')
+          status=$(jq -r '.conclusion // .status // "missing"' <<< "$result")
           case "$status" in
             success)
-              if git diff --quiet HEAD -- Makefile; then
+              run=$(jq -r '.id' <<< "$result")
+              { git rev-parse HEAD; xcodebuild -version; swift --version; sw_vers -buildVersion; uname -m; } > "$RUNNER_TEMP/environment.txt"
+              if git diff --quiet HEAD -- Makefile &&
+                gh run download "$run" -n verification -D "$RUNNER_TEMP/baseline" &&
+                make check-evidence NETCOMPOSE_EVIDENCE="$RUNNER_TEMP/baseline" &&
+                cmp "$RUNNER_TEMP/environment.txt" "$RUNNER_TEMP/baseline/environment.txt"; then
+                echo "verified=true" >> "$GITHUB_OUTPUT"
                 echo "Reusing successful main CI for $sha"
                 exit 0
               fi
-              echo "Packaging with a different Makefile"
+              echo "Verification evidence missing or build conditions changed"
               ;;
             missing) echo "No main CI run for $sha" ;;
             *) echo "::error::CI for $sha is $status. Retry after it passes."; exit 1 ;;
           esac
-          make lint
-          make test
+      - uses: ./.github/actions/verify
+        if: steps.reuse.outputs.verified != 'true'
+        env:
+          NETCOMPOSE_EVIDENCE: ${{ runner.temp }}/verification
+      - name: Verify extended exploration for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NETCOMPOSE_SEED: ${{ github.run_id }}
+          NETCOMPOSE_EXPLORE_SECONDS: '840'
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          proof="$RUNNER_TEMP/extended.txt"
+          { echo "$sha"; xcodebuild -version; swift --version; sw_vers -buildVersion; uname -m; make model-key; echo "$NETCOMPOSE_EXPLORE_SECONDS"; } > "$proof"
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
+          candidates=$(gh api "$runs?branch=main&head_sha=$sha&status=success&per_page=15" \
+            --jq '.workflow_runs[] | select(.event == "schedule" or .event == "workflow_dispatch") | .id' || true)
+          for run in $candidates; do
+            directory="$RUNNER_TEMP/extended-$run"
+            if gh run download "$run" -n verification -D "$directory" &&
+              cmp -s "$proof" "$directory/extended/complete.txt"; then
+              echo "Reusing extended exploration from CI run $run"
+              exit 0
+            fi
+          done
+          make extended
       - run: make package
+      - name: Run core VM tests against the signed archive
+        run: make verify-archive
       - uses: actions/upload-artifact@v7
         with:
           name: netcompose
@@ -116,3 +153,11 @@ jobs:
     uses: ./.github/workflows/homebrew.yml
     secrets:
       HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+
+  documentation:
+    needs: publish
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/docs.yml

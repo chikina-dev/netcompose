@@ -2,11 +2,11 @@
 
 Apple Silicon Mac で、Compose 形式の YAML から Linux コンテナとネットワークを起動する CLI です。IPv4 アドレスを指定すると、アプリが起動する前にその IP が割り当てられます。MAC アドレスは自動生成されます。
 
+[ドキュメント](https://chikina-dev.github.io/netcompose/) · [English](https://chikina-dev.github.io/netcompose/en/) · [設計原則](https://chikina-dev.github.io/netcompose/philosophy/ownership.html)
+
 ## インストール
 
-Apple Silicon 搭載の Mac と macOS 26 以降が必要です。Homebrew の通常版は[ビルド済みバイナリ](https://github.com/chikina-dev/netcompose/releases/latest)を使うため、Xcode は不要です。
-
-[Apple Container](https://github.com/apple/container) が未導入なら、先に `brew install container` を実行してください。
+Apple Silicon 搭載の Mac と macOS 26 以降が必要です。以下の手順では Xcode は不要です。
 
 ```sh
 brew install chikina-dev/tap/netcompose
@@ -14,16 +14,15 @@ brew install chikina-dev/tap/netcompose
 
 ### 初回の準備
 
-Apple Container と netcompose を起動します。VM の初期化用イメージはローカルから取り込めない場合に自動でダウンロードし、次回から再利用します。
-
-> v0.1.0 を使う場合は、自動取得に未対応のため[旧版の初回手順](https://github.com/chikina-dev/netcompose/blob/4a9d424c14e0b8c421a37e7881b5476268653956/README.md#初回の準備)に従ってください。
-
 ```sh
-container system start
 brew services start netcompose
 ```
 
-ログイン時の自動起動が不要なら、最後の行を `brew services run netcompose` に変更してください。
+初回起動時に Linux カーネルと VM の初期化用イメージを自動取得します。Dockerfile を初めてビルドするときには BuildKit のイメージも取得します。
+
+ログイン時の自動起動が不要なら、`netcompose system start` で起動できます。`netcompose system status` で稼働状況を確認し、`netcompose system stop` で停止します。
+
+処理が途中で止まった場合は `netcompose system status` で対象と理由を確認できます。[復旧手順](https://chikina-dev.github.io/netcompose/guide/recovery.html) も参照してください。
 
 ## 固定 IP で2台をつなぐ
 
@@ -55,11 +54,12 @@ networks:
 ```sh
 netcompose up -d
 netcompose interfaces
+ping -c 1 172.29.231.2
 netcompose exec client ping -c 1 server
 netcompose down
 ```
 
-`server` は `172.29.231.2`、`client` は空き IP を使います。両者は同じネットワークに参加しているため、サービス名で通信できます。
+`server` は `172.29.231.2`、`client` は空き IP を使います。Mac からは固定 IP に直接アクセスできます。同じ仮想 LAN 上の VM 間ではサービス名も使えます。
 
 ## よく使う操作
 
@@ -73,19 +73,24 @@ netcompose down
 | `netcompose stop` / `netcompose start` | 書き込み層を保持して停止・再開 |
 | `netcompose down` | VM、書き込み層、ログを削除。共有元とイメージは保持 |
 
+`down` の成功後も旧ディスクの物理削除が残る場合があります。残った処理は `netcompose system status` で確認できます。
+
 設定が変わった場合、`up` は差分を表示します。再作成が必要な場合はデータを退避してから `down` と `up` を実行してください。
 
 ## 対応範囲
 
-- [ネットワーク](Examples/two-node/compose.yml) は既定で NAT です。`internal: true` でホスト限定、`network_mode: none` で NIC なしになります。サービス名はプロジェクト内でネットワークを共有する VM の `/etc/hosts` に反映します。
+- `build` はローカルの Dockerfile から `linux/arm64` イメージを作成します。`context`、`dockerfile`、`args`、`target` を指定できます。ベースイメージには認証不要のものを使ってください。
+- [ネットワーク](Examples/two-node/compose.yml) は既定で NAT です。`internal: true` でホスト限定、`network_mode: none` で NIC なしになります。
+- NIC を有効にすると、同じプロジェクトでネットワークを共有する VM の `/etc/hosts` にサービス名を反映します。アプリの起動前から名前を引けるため、接続先の準備ができているかは別途確認してください。
 - `ports` は TCP・UDP を Mac の `127.0.0.1` に公開します。`volumes` ではホストのファイルやディレクトリを共有できます。書き込みを禁止する場合は `:ro` を付けます。[nginx の構成例](Examples/development/compose.yml) では、Mac から `http://127.0.0.1:8080` にアクセスできます。
-
-netcompose が管理する VM は `netcompose ps` で確認できます。Apple Container の `container ls` とは管理が独立しています。
 
 ## 更新と削除
 
+**v0.1.0 からの更新前に** デーモンを停止して保存領域全体をバックアップしてください。初回起動で設定、書き込み層、ログ、手動停止状態を移行し、確認済みの旧ファイルを削除します。旧版に戻すには退避したデータも必要です。[更新手順](https://chikina-dev.github.io/netcompose/guide/start.html) を確認してください。
+
 ```sh
 brew services stop netcompose
+# 保存領域を退避してから更新
 brew update
 brew upgrade netcompose
 brew services start netcompose

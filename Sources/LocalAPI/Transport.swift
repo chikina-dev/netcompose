@@ -1,11 +1,13 @@
 import Darwin
 import Domain
 import Foundation
+import Session
 import Synchronization
 
 private struct Response: Codable {
     let id: UUID
-    let output: Output
+    let output: Output?
+    var accepted: UUID?
 }
 
 
@@ -46,7 +48,14 @@ func verifyPeer(_ fd: Int32) throws {
     guard getpeereid(fd, &uid, &gid) == 0, uid == geteuid() else { throw Problem("Unexpected socket owner") }
 
     var enabled: Int32 = 1
-    _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout.size(ofValue: enabled)))
+    // A peer can leave a complete request queued and exit before accept.
+    // Credentials can still be available when the socket rejects this option.
+    guard
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout.size(ofValue: enabled)))
+            == 0
+    else {
+        throw socketError("SO_NOSIGPIPE")
+    }
 }
 
 
@@ -93,7 +102,8 @@ public enum Transport {
             .appendingPathComponent("Library/Application Support/netcompose")
     }
 
-    public static func call(_ request: Request, home: URL) throws -> Output {
+    public static func call(_ request: Request, home: URL, accepted: ((UUID) -> Void)? = nil) throws -> Output
+    {
         let fd = try makeSocket()
         defer { Darwin.close(fd) }
         try address(home) { connect(fd, $0, $1) }
@@ -101,15 +111,66 @@ public enum Transport {
 
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
         try Frame.write(request, to: file)
-        let reply = try Frame.read(Response.self, from: file)
-        guard reply.id == request.id else { throw Problem("Unexpected response ID") }
-        return reply.output
+        var operation: UUID?
+        while true {
+            let reply = try Frame.read(Response.self, from: file)
+            guard reply.id == request.id else { throw Problem("Unexpected response ID") }
+            switch (reply.accepted, reply.output) {
+            case (.some(let id), nil) where operation == nil:
+                operation = id
+                accepted?(id)
+            case (nil, .some(let output)):
+                guard operation == nil || output.operationID == operation else {
+                    throw Problem("Operation changed while awaiting its result")
+                }
+                return output
+            default: throw Problem("Invalid operation response")
+            }
+        }
+    }
+}
+
+
+/// The daemon owns its lock through the last shutdown receipt. System
+/// commands serialize on a different file so a new daemon can bootstrap.
+package final class HomeLock: Sendable {
+    package enum Role: String {
+        case daemon = "daemon.lock"
+        case manager = "manager.lock"
+    }
+
+    fileprivate let file: FileHandle
+
+    package init?(_ role: Role, in home: URL) throws {
+        let path = home.appendingPathComponent(role.rawValue).path
+        let fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw socketError(role.rawValue) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            if errno == EWOULDBLOCK { return nil }
+            throw socketError(role.rawValue)
+        }
+
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+            info.st_uid == geteuid(), info.st_nlink == 1
+        else { throw Problem("Unexpected lock file: \(role.rawValue)") }
+        file = handle
+    }
+
+    package func receipt() throws -> String {
+        String(decoding: try file.read(upToCount: 8) ?? Data(), as: UTF8.self)
+    }
+
+    deinit {
+        _ = flock(file.fileDescriptor, LOCK_UN)
+        try? file.close()
     }
 }
 
 
 public final class Listener: Sendable {
-    private let lock: FileHandle
+    private let lock: HomeLock
     private let socketPath: String
     private let fd: Int32
     private let source: any DispatchSourceRead
@@ -129,14 +190,11 @@ public final class Listener: Sendable {
             throw Problem("Daemon home must be a private directory owned by this user (0700)")
         }
 
-        let lockFD = open(
-            home.appendingPathComponent("daemon.lock").path,
-            O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW,
-            0o600
-        )
-        guard lockFD >= 0 else { throw socketError("daemon.lock") }
-        lock = FileHandle(fileDescriptor: lockFD, closeOnDealloc: true)
-        guard flock(lockFD, LOCK_EX | LOCK_NB) == 0 else { throw Problem("Daemon already running") }
+        guard let acquired = try HomeLock(.daemon, in: home) else {
+            throw Problem("Daemon already running")
+        }
+        lock = acquired
+        try lock.file.truncate(atOffset: 0)
 
         socketPath = home.appendingPathComponent("daemon.sock").path
         if lstat(socketPath, &info) == 0 {
@@ -147,7 +205,7 @@ public final class Listener: Sendable {
         let server = try makeSocket()
         do {
             try address(home) { bind(server, $0, $1) }
-            guard fcntl(server, F_SETFL, O_NONBLOCK) == 0, listen(server, 32) == 0 else {
+            guard fcntl(server, F_SETFL, O_NONBLOCK) == 0 else {
                 throw socketError("listen")
             }
         } catch {
@@ -166,9 +224,19 @@ public final class Listener: Sendable {
 
 
     public func serve(
+        build: String? = nil,
         streaming: StreamHandler? = nil,
         _ handler: @escaping @Sendable (Request) async -> Output
-    ) {
+    ) throws {
+        try serve(build: build, streaming: streaming) { request, _ in await handler(request) }
+    }
+
+    package func serve(
+        build: String?,
+        streaming: StreamHandler?,
+        _ handler: @escaping @Sendable (Request, AsyncStream<UUID>.Continuation) async -> Output
+    ) throws {
+        guard listen(fd, 32) == 0 else { throw socketError("listen") }
         source.setEventHandler { [fd] in
             let client = accept(fd, nil, nil)
             guard client >= 0 else { return }
@@ -196,18 +264,35 @@ public final class Listener: Sendable {
                     )
 
                     let request = try Frame.read(Request.self, from: file)
+                    let matches = request.build == build
                     if request.streams {
-                        try startSession(request, file: file, handler: streaming)
+                        try startSession(request, file: file, handler: matches ? streaming : nil)
                         return
                     }
 
                     Task {
-                        let result =
-                            request.supported
-                            ? await handler(request)
-                            : Output(code: 1, stderr: "Unsupported API version")
-
-                        DispatchQueue.global().async {
+                        let events = AsyncStream<UUID>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                        let writer = DispatchQueue(label: "netcompose.response")
+                        let response = Task {
+                            defer { events.continuation.finish() }
+                            guard matches, request.supported else {
+                                return Output(
+                                    code: 1,
+                                    stderr: "Incompatible build. Run netcompose system restart.\n"
+                                )
+                            }
+                            return await handler(request, events.continuation)
+                        }
+                        for await id in events.stream {
+                            writer.async {
+                                try? Frame.write(
+                                    Response(id: request.id, output: nil, accepted: id),
+                                    to: file
+                                )
+                            }
+                        }
+                        let result = await response.value
+                        writer.async {
                             try? Frame.write(Response(id: request.id, output: result), to: file)
                         }
                     }
@@ -216,6 +301,13 @@ public final class Listener: Sendable {
         }
     }
 
+
+    /// The service manager reads this only after the exclusive lock is released.
+    package func completeShutdown(pending: Bool) throws {
+        guard closed.withLock({ $0 }) else { throw Problem("Listener still accepts requests") }
+        try lock.file.write(contentsOf: Data((pending ? "pending" : "stopped").utf8))
+        try lock.file.synchronize()
+    }
 
     public func close() {
         closed.withLock {
@@ -227,5 +319,7 @@ public final class Listener: Sendable {
         }
     }
 
-    deinit { close() }
+    deinit {
+        close()
+    }
 }

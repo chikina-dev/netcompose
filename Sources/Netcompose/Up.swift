@@ -1,6 +1,7 @@
 import ArgumentParser
 import Domain
 import LocalAPI
+import SpecRules
 
 struct Up: Operation {
     static let configuration = CommandConfiguration(
@@ -20,10 +21,11 @@ struct Up: Operation {
         }
 
         let options = try ComposeUp.parse(arguments)
-        let command = Request.Command.up(project, selected: options.services, build: options.build)
-        let request = Request(project: project.name, service: "", command: command)
-
-        return options.detach ? .request(request) : .foreground(request)
+        let command: Request.Command =
+            options.detach
+            ? .up(project, selected: options.services, build: options.build)
+            : .foregroundUp(project, selected: options.services, build: options.build)
+        return .request(Request(project: project.name, service: "", command: command))
     }
 
     private struct ComposeUp: ParsableArguments {
@@ -48,7 +50,7 @@ private struct StandaloneUp: ParsableArguments {
 
         let names = network.isEmpty ? ["default"] : network
         let spec = try Spec(
-            image: tail[1],
+            image: ImageName.normalize(tail[1]),
             command: Array(tail.dropFirst(2)),
             restart: RestartPolicy(restart ?? "no"),
             networks: names == ["none"] ? [] : names.map(attachment)

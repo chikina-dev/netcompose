@@ -1,7 +1,6 @@
 import Domain
 import Foundation
-import Images
-import Networking
+import SpecRules
 import Yams
 
 public enum Compose {
@@ -70,11 +69,13 @@ public enum Compose {
         }
 
 
-        let result = ProjectSpec(name: name, services: specs, sources: sources)
+        let attached = Set(specs.values.flatMap { $0.networks.map(\.network.name) })
+        let unused = networks.definitions.values.filter { $0.subnet != nil && !attached.contains($0.name) }
+        let result = ProjectSpec(name: name, services: specs, sources: sources, unattachedNetworks: unused)
         _ = try result.order()
         try result.validatePublishedPorts()
         try ImagePlan.validate(result)
-        try NetworkManager.validate(result, definitions: Array(networks.definitions.values))
+        try NetworkRules.validate(result, definitions: Array(networks.definitions.values))
 
         return result
     }
@@ -88,6 +89,9 @@ public enum Compose {
         var networks = [String: Any]()
         var services = [String: Any]()
 
+        for network in project.unattachedNetworks ?? [] {
+            networks[network.name] = NetworkDefinitions.render(network)
+        }
         for (id, spec) in project.services {
             services[id] = ServiceDefinition.render(spec, source: project.sources[id])
 

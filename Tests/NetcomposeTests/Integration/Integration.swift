@@ -1,31 +1,53 @@
+import Containerization
+import CryptoKit
 import Darwin
 import Domain
 import Foundation
-import LocalAPI
+import ServiceManager
+import Session
+import Synchronization
 import Testing
 
-@Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["NETCOMPOSE_INTEGRATION"] == "1"))
+@testable import NetcomposeDaemon
+
+@Suite(.serialized, .enabled(if: Sandbox.binaries != nil))
 struct Integration {
-    static let alpine = "docker.io/library/alpine:3.22"
+    @Suite struct Core {}
+    @Suite struct Registry {}
+    @Suite struct BuildKit {}
+    @Suite struct LaunchAgent {}
+    @Suite struct Internet {}
 }
 
 
 /// A test owns the daemon it starts. All commands run against the same private store.
 final class Sandbox {
+    static let alpine = "docker.io/library/alpine:3.22"
+    #if VMIntegration
+        static let binaries = ProcessInfo.processInfo.environment["NETCOMPOSE_TEST_BIN"]
+            .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+
+    #else
+        static let binaries: URL? = nil
+    #endif
+
     static let root = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
 
+    // Only the immutable kernel is shared. Each daemon verifies its own private copy.
+    private static let kernel = Mutex<(name: String, bytes: Data)?>(nil)
+
     let home = URL(fileURLWithPath: "/private/tmp/netcompose-\(UUID())", isDirectory: true)
     var file: URL { home.appendingPathComponent("compose.yml") }
-    var environment = ProcessInfo.processInfo.environment
+    var environment: [String: String] = [:]
 
     private let bin: URL
     private var daemon: Process?
+    private var registeredAgent: String?
 
     init() throws {
-        let path = environment["BIN_DIR"] ?? ".build/debug"
-        bin = URL(fileURLWithPath: path, isDirectory: true, relativeTo: Self.root).standardizedFileURL
+        bin = try #require(Self.binaries)
         try FileManager.default.createDirectory(
             at: home,
             withIntermediateDirectories: false,
@@ -33,41 +55,99 @@ final class Sandbox {
         )
 
         environment["NETCOMPOSE_HOME"] = home.path
-        for key in ["COMPOSE_PROJECT_NAME", "COMPOSE_FILE", "MESSAGE", "VERSION", "NETCOMPOSE_DAEMON"] {
-            environment[key] = nil
+        if let kernel = Self.kernel.withLock({ $0 }) {
+            try kernel.bytes.write(to: home.appendingPathComponent(kernel.name), options: .withoutOverwriting)
+        } else if let path = ProcessInfo.processInfo.environment["NETCOMPOSE_TEST_KERNEL"], !path.isEmpty {
+            let bytes = try Data(contentsOf: URL(fileURLWithPath: path))
+            let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            try #require(digest == KernelRelease.arm64.kernelDigest)
+            try bytes.write(
+                to: home.appendingPathComponent("vmlinux-arm64-" + digest),
+                options: .withoutOverwriting
+            )
         }
     }
 
     deinit {
-        try? stop()
-        try? FileManager.default.removeItem(at: home)
+        do {
+            try stop()
+            if registeredAgent != nil { try unregisterAgent() }
+            try withExclusiveHome {
+                try ServiceManager(home: home).stopNetwork()
+                try FileManager.default.removeItem(at: home)
+            }
+        } catch {
+            Issue.record("Cannot safely remove \(home.path): \(error)")
+        }
     }
 
 
-    func alpineArchive() throws -> URL {
-        if let path = environment["NETCOMPOSE_TEST_OCI"] { return URL(fileURLWithPath: path) }
+    func alpineArchive() async throws -> URL {
+        if let path = ProcessInfo.processInfo.environment["NETCOMPOSE_TEST_OCI"], !path.isEmpty {
+            return URL(fileURLWithPath: path)
+        }
 
-        let archive = home.appendingPathComponent("alpine.tar")
-        try run(
-            "container",
-            ["image", "save", "--platform", "linux/arm64", "--output", archive.path, "alpine:3.22"]
-        )
-        return archive
+        let store = try ImageStore(path: home.appendingPathComponent("fixture-store"))
+        let layout = home.appendingPathComponent("alpine")
+        _ = try await store.pull(reference: Self.alpine, platform: .current)
+        try await store.save(references: [Self.alpine], out: layout, platform: .current)
+        return layout
     }
 
-    func start(_ archive: URL? = nil) throws {
+    func start(_ archive: URL? = nil, offline: Bool = false) throws {
         let arguments = archive.map { ["--oci", $0.path] } ?? []
-        let process = command("netcomposed", arguments)
+        let process: Process
+        if offline {
+            let profile = #"(version 1)(allow default)(deny network-outbound (remote ip "*:*"))"#
+            process = command(
+                "/usr/bin/sandbox-exec",
+                ["-p", profile, bin.appendingPathComponent("netcomposed").path] + arguments
+            )
+        } else {
+            process = command("netcomposed", arguments)
+        }
         try process.run()
         daemon = process
         try waitReady()
+        try Self.kernel.withLock { cache in
+            guard cache == nil else { return }
+            let files = try FileManager.default.contentsOfDirectory(atPath: home.path)
+            if let name = files.first(where: { $0.hasPrefix("vmlinux-arm64-") }) {
+                cache = (name, try Data(contentsOf: home.appendingPathComponent(name)))
+            }
+        }
     }
 
-    func waitReady() throws {
-        let request = Request(project: "ready", service: "", command: .status)
+    /// API readiness and VM publication are separate. Wait only for the
+    /// named services, without replaying an exec or any mutating command.
+    func waitForRunning(_ names: String...) throws {
         try eventually(timeout: 30) {
-            if self.daemon?.isRunning == false { throw Problem("netcomposed exited during startup") }
-            return (try? Transport.call(request, home: self.home))?.code == 0
+            let rows = try cli("ps").split(separator: "\n")
+            let published = rows.compactMap { row -> String? in
+                let columns = row.split(separator: "\t")
+                guard columns.count >= 2, columns[1] == "running" else { return nil }
+                return String(columns[0])
+            }
+            return Set(names).isSubset(of: published)
+        }
+    }
+
+    private func waitReady() throws {
+        let deadline = ProcessInfo.processInfo.systemUptime + 120
+        while true {
+            if daemon?.isRunning == false { throw Problem("netcomposed exited during startup") }
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { throw Problem("Timed out waiting for netcomposed") }
+
+            if FileManager.default.fileExists(atPath: home.path + "/daemon.sock") {
+                let probe = command("netcompose", ["-p", "ready", "ps"])
+                probe.standardOutput = FileHandle.nullDevice
+                probe.standardError = FileHandle.nullDevice
+                try probe.run()
+                try waitForExit(probe, timeout: min(remaining, 5))
+                if probe.terminationStatus == 0 { return }
+            }
+            Thread.sleep(forTimeInterval: 0.15)
         }
     }
 
@@ -81,15 +161,41 @@ final class Sandbox {
     }
 
 
+    func registerAgent(_ plist: URL, domain: String, label: String) throws {
+        try run("/bin/launchctl", ["bootstrap", domain, plist.path])
+        registeredAgent = "\(domain)/\(label)"
+        try waitReady()
+    }
+
+    func unregisterAgent() throws {
+        guard let registeredAgent else { return }
+        try run("/bin/launchctl", ["bootout", registeredAgent])
+        self.registeredAgent = nil
+        try withExclusiveHome {}
+    }
+
+    private func withExclusiveHome(_ body: () throws -> Void) throws {
+        let fd = open(home.path + "/daemon.lock", O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw Problem("Unable to open daemon lock") }
+        defer { close(fd) }
+
+        try eventually(timeout: 30) {
+            if flock(fd, LOCK_EX | LOCK_NB) == 0 { return true }
+            guard errno == EWOULDBLOCK else { throw Problem("Unable to lock daemon home") }
+            return false
+        }
+        try body()
+    }
+
+
     func command(_ name: String, _ arguments: [String]) -> Process {
         let process = Process()
         process.currentDirectoryURL = home
         process.environment = environment
         process.standardInput = FileHandle.nullDevice
         process.executableURL =
-            name.hasPrefix("netcompose")
-            ? bin.appendingPathComponent(name) : URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = name.hasPrefix("netcompose") ? arguments : [name] + arguments
+            name.hasPrefix("/") ? URL(fileURLWithPath: name) : bin.appendingPathComponent(name)
+        process.arguments = arguments
         return process
     }
 
@@ -147,11 +253,7 @@ final class Sandbox {
         process.standardOutput = try FileHandle(forWritingTo: stdout)
         process.standardError = try FileHandle(forWritingTo: stderr)
         try process.run()
-        if let stream {
-            try stream.fileHandleForWriting.write(contentsOf: input)
-            try stream.fileHandleForWriting.close()
-        }
-        try waitForExit(process, timeout: 180)
+        try waitForExit(process, timeout: 180, stdin: stream?.fileHandleForWriting, input: input)
 
         return try Output(
             code: process.terminationStatus,
@@ -170,12 +272,48 @@ func eventually(timeout: TimeInterval = 10, _ condition: () throws -> Bool) thro
     }
 }
 
-func waitForExit(_ process: Process, timeout: TimeInterval = 10) throws {
+func waitForExit(
+    _ process: Process,
+    timeout: TimeInterval = 10,
+    stdin: FileHandle? = nil,
+    input: Data = Data()
+) throws {
+    let deadline = ProcessInfo.processInfo.systemUptime + timeout
     do {
-        try eventually(timeout: timeout) { !process.isRunning }
+        if let stdin {
+            try send(input, to: stdin, deadline: deadline)
+            try stdin.close()
+        }
+        try eventually(timeout: deadline - ProcessInfo.processInfo.systemUptime) { !process.isRunning }
     } catch {
         if process.isRunning { kill(process.processIdentifier, SIGKILL) }
         process.waitUntilExit()
         throw error
+    }
+}
+
+
+private func send(_ input: Data, to handle: FileHandle, deadline: TimeInterval) throws {
+    let fd = handle.fileDescriptor
+    guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0, fcntl(fd, F_SETNOSIGPIPE, 1) == 0 else {
+        throw Problem("Cannot configure stdin pipe")
+    }
+    var ready = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+    try input.withUnsafeBytes { bytes in
+        guard let base = bytes.baseAddress else { return }
+        var offset = 0
+        while offset < bytes.count {
+            let remaining = deadline - ProcessInfo.processInfo.systemUptime
+            guard remaining > 0 else { throw Problem("Timed out writing stdin") }
+            let result = poll(&ready, 1, Int32(remaining * 1000))
+            if result < 0 && errno == EINTR { continue }
+            guard result >= 0 else { throw Problem("Cannot poll stdin") }
+            if result == 0 { throw Problem("Timed out writing stdin") }
+
+            let written = Darwin.write(fd, base.advanced(by: offset), bytes.count - offset)
+            if written < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+            guard written > 0 else { throw Problem("Cannot write stdin") }
+            offset += written
+        }
     }
 }

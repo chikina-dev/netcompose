@@ -3,9 +3,11 @@ import ComposeSpec
 import Domain
 import Foundation
 import LocalAPI
+import ServiceManager
 
 let usage = """
     Usage: netcompose [-f FILE] [-p PROJECT] COMMAND
+      system start|stop|restart|status
       config
       up [-d] [--build] [SERVICE...]
       build [--no-cache] [SERVICE...]
@@ -72,13 +74,25 @@ struct Commands: ParsableCommand {
         commandName: "netcompose",
         usage: "netcompose [-f FILE] [-p PROJECT] COMMAND",
         subcommands: [
-            Config.self, Up.self, Start.self, Stop.self, Restart.self, Down.self,
+            System.self, Config.self, Up.self, Start.self, Stop.self, Restart.self, Down.self,
             Build.self, Pull.self, Images.self, Image.self,
             Ps.self, Interfaces.self, Logs.self, Exec.self,
         ]
     )
 }
 
+
+private struct System: Operation {
+    @Argument var action: String
+
+    func resolve(in workspace: Workspace) throws -> Invocation {
+        guard workspace.file == nil else { throw Problem("system does not load a Compose file") }
+        guard let command = ServiceManager.Action(rawValue: action), workspace.project == nil else {
+            throw Problem("Expected system start, stop, restart or status")
+        }
+        return .system(command)
+    }
+}
 
 private struct Config: Operation {
     func resolve(in workspace: Workspace) throws -> Invocation {

@@ -3,39 +3,98 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore: ['**/*.md']
+    paths-ignore: ['**/*.md', 'docs/**', '.github/workflows/docs*.yml']
   pull_request:
-    paths-ignore: ['**/*.md']
+    paths-ignore: ['**/*.md', 'docs/**', '.github/workflows/docs*.yml']
+  schedule:
+    - cron: '20 18 * * *'
+  workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   check:
     runs-on: xcode-27
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
-    timeout-minutes: 30
+      NETCOMPOSE_EVIDENCE: ${{ github.workspace }}/verification
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - run: make lint
+      - name: Select verification
+        id: scope
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$GITHUB_EVENT_NAME" in
+            schedule)
+              previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=schedule&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""')
+              if [[ "$previous" == "$GITHUB_SHA" ]]; then exit 0; fi
+              echo "extended=true" >> "$GITHUB_OUTPUT" ;;
+            workflow_dispatch) printf 'required=true\nextended=true\n' >> "$GITHUB_OUTPUT" ;;
+            *) echo "required=true" >> "$GITHUB_OUTPUT" ;;
+          esac
       - name: Identify the toolchain
+        if: steps.scope.outputs.required || steps.scope.outputs.extended
         id: toolchain
         run: |
+          mkdir -p "$NETCOMPOSE_EVIDENCE"
           xcodebuild -version | tee "$RUNNER_TEMP/xcode-version"
           echo "build=$(awk '/Build version/ {print $3}' "$RUNNER_TEMP/xcode-version")" >> "$GITHUB_OUTPUT"
+          { git rev-parse HEAD; xcodebuild -version; swift --version; sw_vers -buildVersion; uname -m; } > "$NETCOMPOSE_EVIDENCE/environment.txt"
       - uses: actions/cache@v6
+        if: steps.toolchain.outputs.build
         with:
-          path: .build
-          key: swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.build }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
-      - run: make check
-      - name: Validate examples
+          path: |
+            .build
+            !.build/models
+            !.build/verified-models
+            !.build/tools
+          key: swiftpm-verify-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.build }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+      - uses: actions/setup-java@v4
+        if: steps.scope.outputs.required || steps.scope.outputs.extended
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: make tools
+        if: steps.scope.outputs.required || steps.scope.outputs.extended
+      - uses: ./.github/actions/verify
+        if: steps.scope.outputs.required
+      - name: Exercise additional event orders
+        if: steps.scope.outputs.extended
+        env:
+          NETCOMPOSE_EVIDENCE: ${{ github.workspace }}/verification/extended
+          NETCOMPOSE_SEED: ${{ github.run_id }}
+          NETCOMPOSE_EXPLORE_SECONDS: '840'
         run: |
-          .build/netcompose/debug/netcompose -f Examples/two-node/compose.yml config
-          .build/netcompose/debug/netcompose -f Examples/development/compose.yml config
+          make extended
+          { cat verification/environment.txt; make model-key; echo "$NETCOMPOSE_EXPLORE_SECONDS"; } > verification/extended/complete.txt
+      - name: Exercise Core on a virtualization-capable runner
+        if: steps.scope.outputs.extended
+        run: |
+          if [[ "$(uname -m)" == arm64 && "$(sysctl -n kern.hv_support 2>/dev/null || true)" == 1 ]]; then
+            make integration SUITE=Core
+          else
+            echo "Core skipped because virtualization is unavailable. Release still requires Core." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Summarize lifecycle coverage
+        if: always() && steps.toolchain.outputs.build
+        run: |
+          for summary in verification/*.summary verification/extended/*.summary; do
+            [[ -f "$summary" ]] || continue
+            sed 's/^/    /' "$summary" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.toolchain.outputs.build
+        with:
+          name: verification
+          path: verification/
+          retention-days: 14

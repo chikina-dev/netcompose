@@ -1,3 +1,4 @@
+import CaseKinds
 import Foundation
 
 public struct ContainerStatus: Sendable {
@@ -5,12 +6,27 @@ public struct ContainerStatus: Sendable {
     public let service: String
     public let state: State
     public let lastExit: Int32?
+    public let restartPending: Bool
+    private let awaitingExitWrite: Bool
 
-    public init(identity: UUID, service: String, state: State, lastExit: Int32?) {
+    public var followsLogs: Bool {
+        restartPending || awaitingExitWrite || [.starting, .running, .stopping].contains(state)
+    }
+
+    public init(
+        identity: UUID,
+        service: String,
+        state: State,
+        lastExit: Int32?,
+        restartPending: Bool = false,
+        awaitingExitWrite: Bool = false
+    ) {
         self.identity = identity
         self.service = service
         self.state = state
         self.lastExit = lastExit
+        self.restartPending = restartPending
+        self.awaitingExitWrite = awaitingExitWrite
     }
 }
 
@@ -28,8 +44,9 @@ public enum Action: String, Codable, Sendable, CaseIterable {
 }
 
 
-public enum Step: Equatable, Sendable { case prepare, start, stop, remove, exec }
+public enum Step: Equatable, Sendable, CaseIterable { case prepare, start, stop, remove, exec }
 
+@CaseKind
 public enum Plan: Equatable, Sendable {
     case perform([Step])
     case reject, wait, reconcile
@@ -76,7 +93,7 @@ public enum Lifecycle {
 }
 
 
-public enum Event: Sendable {
+public enum Event: Sendable, CaseIterable {
     case preparing, prepared
     case starting, started
     case stopping, stopped, exited
@@ -108,6 +125,7 @@ extension Lifecycle {
 }
 
 
+@CaseKind
 public enum RestartPolicy: Sendable, Codable, Equatable {
     case no, always, unlessStopped
     case onFailure(Int?)
@@ -127,16 +145,20 @@ public enum RestartPolicy: Sendable, Codable, Equatable {
         }
     }
 
-    public func shouldRetry(exit: Int32, retries: Int) -> Bool {
+    public func shouldRetry(exit: Int32?, retries: Int) -> Bool {
         switch self {
         case .no: false
         case .always, .unlessStopped: true
-        case .onFailure(let limit): exit != 0 && retries < (limit ?? Int.max)
+        case .onFailure(let limit): exit.map { $0 != 0 } == true && retries < (limit ?? Int.max)
         }
     }
 
     public func restoreAfterDaemonRestart(manualStop: Bool) -> Bool {
-        self == .always || (self == .unlessStopped && !manualStop)
+        switch kind {
+        case .always: true
+        case .unlessStopped: !manualStop
+        case .no, .onFailure: false
+        }
     }
 }
 

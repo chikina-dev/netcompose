@@ -1,6 +1,6 @@
 import Domain
 import Foundation
-import Images
+import SpecRules
 
 struct ImageDefinition {
     let name: String
@@ -18,7 +18,6 @@ struct ImageDefinition {
 
         guard !generated || build != nil else { throw Problem("image or build is required") }
         guard build == nil || !name.contains("@") else { throw Problem("Cannot build to a digest") }
-        guard policy != .build || build != nil else { throw Problem("pull_policy build requires build") }
         guard !generated || policy != .always else { throw Problem("pull_policy always requires image") }
     }
 

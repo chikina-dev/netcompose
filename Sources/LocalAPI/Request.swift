@@ -1,29 +1,14 @@
 import Domain
 import Foundation
 
-public struct Request: Codable, Sendable {
-    public enum Command: Codable, Sendable {
-        case project(Action, [String: Spec]?, [String])
-        case up(ProjectSpec, selected: [String], build: Bool)
-        case down([String], RemoveImages)
-        case lifecycle(Action, Spec?)
-
-        case prepareImages(ProjectSpec, ImageIntent, selected: [String])
-        case imageList
-        case loadImage(String)
-
-        case status
-        case interfaces(services: [String], network: String?, quiet: Bool)
-        case logs([String], follow: Bool, attached: Bool)
-
-        case exec([String])
-        case execute([String], interactive: Bool, tty: Bool)
-        case detached([String])
-    }
+public struct Request: Codable, Sendable, ClientCommand {
+    public typealias Command = ServiceCommand
 
     public let identities: [String: UUID]?
+    package var build: String?
     public let version: Int
     public let id: UUID
+    package var observation: UUID?
 
     public let project: String
     public let service: String
@@ -31,7 +16,7 @@ public struct Request: Codable, Sendable {
 
     public init(project: String, service: String, command: Command, identities: [String: UUID]? = nil) {
         self.identities = identities
-        version = 2
+        version = 5
         id = UUID()
 
         self.project = project
@@ -40,12 +25,20 @@ public struct Request: Codable, Sendable {
     }
 
 
-    var supported: Bool { version == 1 || version == 2 }
+    /// Look up the saved outcome without reissuing the original command.
+    public init(observing operationID: UUID) {
+        self.init(project: "", service: "", command: .status)
+        observation = operationID
+    }
+
+    var supported: Bool { version == 5 }
 
     public var streams: Bool {
-        switch command {
-        case .logs, .execute: true
-        default: false
+        switch command.kind {
+        case .foregroundUp, .logs, .execute: true
+        case .project, .up, .down, .lifecycle, .prepareImages, .imageList, .loadImage,
+            .health, .status, .interfaces, .exec, .detached:
+            false
         }
     }
 }

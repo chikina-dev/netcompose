@@ -2,4 +2,6 @@
 .swiftpm/
 .DS_Store
 .vscode/
-.github/modernize/
+docs/node_modules/
+docs/.vitepress/cache/
+docs/.vitepress/dist/

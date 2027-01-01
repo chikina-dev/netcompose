@@ -3,15 +3,16 @@ import ComposeSpec
 import Domain
 import Foundation
 import LocalAPI
+import ServiceManager
 
 protocol Operation: ParsableCommand {
     func resolve(in workspace: Workspace) throws -> Invocation
 }
 
 enum Invocation {
+    case system(ServiceManager.Action)
     case config(String)
     case request(Request)
-    case foreground(Request)
 }
 
 

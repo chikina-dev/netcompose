@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 328" font-family="system-ui, sans-serif">
+ <title>Mac and two Alpine VMs on the same internal network</title>
+ <defs>
+   <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="4" cy="4" r="1" fill="#365f63" /></pattern>
+ </defs>
+ <rect width="500" height="328" rx="22" fill="#102f36"/>
+ <rect width="500" height="328" rx="22" fill="url(#grid)"/>
+ <g stroke="#65d7ba" fill="none" stroke-width="2.5"><path d="M124 220v-54h252v54M250 112v54"/>
+ <rect x="207" y="28" width="86" height="51" rx="5" fill="#17444b" stroke="#d3fff7"/>
+ <path d="M201 85h98M224 43l8 7-8 7m14 0h12" stroke="#d3fff7"/></g>
+ <g text-anchor="middle" fill="#effff9" font-size="18" font-weight="600">
+ <text x="250" y="107">Mac</text>
+ <g font-family="monospace" font-size="16" font-weight="400"><rect x="133" y="133" width="234" height="28" rx="6" fill="#102f36"/><text x="250" y="152" fill="#97f1d8">lan · 172.29.231.0/24</text></g>
+ <g fill="#65d7ba"><circle cx="124" cy="166" r="5"/><circle cx="376" cy="166" r="5"/><circle cx="250" cy="166" r="5"/></g>
+ <g fill="#1b474d" stroke="#6bd6c2"><rect x="31" y="213" width="186" height="83" rx="10"/><rect x="283" y="213" width="186" height="83" rx="10"/></g>
+ <text x="124" y="244">server</text><text x="376" y="244">client</text>
+ <g font-family="monospace" fill="#a1e5d7" font-weight="400" font-size="16"><text x="124" y="273">172.29.231.2</text><text x="376" y="273">IPv4 · auto</text></g></g>
+</svg>

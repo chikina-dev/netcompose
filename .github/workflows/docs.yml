@@ -1,0 +1,46 @@
+name: Publish stable documentation
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/docs-check.yml
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the latest stable version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          stable=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$TAG" == "$stable" ]]
+          else
+            [[ "$GITHUB_REF" == refs/heads/main ]]
+            git diff --exit-code "$stable" HEAD -- Sources Tests Specifications Package.swift Package.resolved Makefile
+          fi
+      - uses: actions/deploy-pages@v4
+        id: publish

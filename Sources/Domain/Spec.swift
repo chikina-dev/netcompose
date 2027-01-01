@@ -87,6 +87,7 @@ public struct Spec: Codable, Equatable, Sendable {
 public struct BootConfig: Codable, Equatable, Sendable {
     public let spec: Spec
     public let digest: String
+    public let manifestDigest: String?
 
     public let arguments: [String]
     public let environment: [String]
@@ -96,6 +97,7 @@ public struct BootConfig: Codable, Equatable, Sendable {
     public init(
         spec: Spec,
         digest: String,
+        manifestDigest: String? = nil,
         arguments: [String],
         environment: [String] = [],
         directory: String = "/",
@@ -103,10 +105,47 @@ public struct BootConfig: Codable, Equatable, Sendable {
     ) {
         self.spec = spec
         self.digest = digest
+        self.manifestDigest = manifestDigest
 
         self.arguments = arguments
         self.environment = environment
         self.directory = directory
         self.user = user
+    }
+
+
+    /// Older records only know the index. Keep exact equality for storage ownership.
+    public func canReuse(_ other: BootConfig) -> Bool {
+        let sameImage: Bool
+        if let manifestDigest, let candidate = other.manifestDigest {
+            sameImage = manifestDigest == candidate
+        } else {
+            sameImage = digest == other.digest
+        }
+
+        return sameImage && spec == other.spec && sameBytes(arguments, other.arguments)
+            && sameBytes(environment, other.environment)
+            && directory.utf8.elementsEqual(other.directory.utf8) && user.utf8.elementsEqual(other.user.utf8)
+    }
+}
+
+
+func sameBytes(_ lhs: String?, _ rhs: String?) -> Bool {
+    switch (lhs, rhs) {
+    case (nil, nil): true
+    case (.some(let left), .some(let right)): left.utf8.elementsEqual(right.utf8)
+    default: false
+    }
+}
+
+func sameBytes(_ lhs: [String], _ rhs: [String]) -> Bool {
+    lhs.elementsEqual(rhs) { $0.utf8.elementsEqual($1.utf8) }
+}
+
+func sameBytes(_ lhs: [String: String], _ rhs: [String: String]) -> Bool {
+    guard lhs.count == rhs.count else { return false }
+    return lhs.allSatisfy { key, value in
+        guard let index = rhs.index(forKey: key) else { return false }
+        return key.utf8.elementsEqual(rhs[index].key.utf8) && value.utf8.elementsEqual(rhs[index].value.utf8)
     }
 }

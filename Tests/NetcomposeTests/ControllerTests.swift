@@ -1,7 +1,10 @@
 import Domain
 import Foundation
-import Orchestrator
 import Testing
+
+@_spi(Orchestration) @testable import Lifecycle
+@testable import Orchestrator
+@testable import Persistence
 
 private let demo = Spec(image: "local/app", command: ["sleep", "30"])
 
@@ -41,10 +44,12 @@ private func withController(_ run: (Controller, FakeRuntime) async throws -> Voi
     #expect(try await resumed.exec(["read"]).stdout == "marker")
 
     try await resumed.apply(.down)
-    try await resumed.apply(.up, spec: demo)
-    #expect(try await resumed.exec(["read"]).stdout == "clean")
+    await #expect(throws: Problem.self) { try await resumed.apply(.up, spec: demo) }
+    let replacement = try Controller(files: files, runtime: runtime)
+    try await replacement.apply(.up, spec: demo)
+    #expect(try await replacement.exec(["read"]).stdout == "clean")
 
-    try await resumed.apply(.down)
+    try await replacement.apply(.down)
 }
 
 
@@ -102,26 +107,43 @@ private func withController(_ run: (Controller, FakeRuntime) async throws -> Voi
 }
 
 
-@Test func onFailureHonorsRetryLimitUsingControlledTime() async throws {
+@Test(.timeLimit(.minutes(1))) func onFailureHonorsRetryLimitUsingControlledTime() async throws {
     let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: home) }
 
     let files = try ContainerFiles(home: home, project: "lab", service: "job")
     let runtime = FakeRuntime()
-    let controller = try Controller(files: files, runtime: runtime, retryDelay: { _ in })
+    let clock = ManualClock()
+    let deliveries = AsyncStream<RestartTicket>.makeStream()
+    defer { deliveries.continuation.finish() }
+    var completed = deliveries.stream.makeAsyncIterator()
+    let controller = try Controller(
+        files: files,
+        runtime: runtime,
+        clock: clock,
+        delivery: { owner, ticket in
+            await FixtureDeadlines.admit(owner, ticket: ticket, home: home)
+            deliveries.continuation.yield(ticket)
+        }
+    )
     let job = Spec(image: demo.image, command: ["job"], restart: .onFailure(1))
 
     try await controller.apply(.up, spec: job)
     let vm = try #require(await runtime.current)
     await vm.exit(1)
 
-    let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-    while await runtime.launches < 2 && ContinuousClock.now < deadline { await Task.yield() }
+    try await clock.waitForAlarm(in: .milliseconds(100))
+    clock.advance(by: .milliseconds(99))
+    #expect(await runtime.launchRequests == 1)
+    clock.advance(by: .milliseconds(1))
+
+    let delivery = try #require(await completed.next())
+    try #require(await controller.containerID == delivery.container)
     #expect(await runtime.launches == 2)
 
     let second = try #require(await runtime.current)
     await second.exit(7)
-    while await controller.lastExit != 7 && ContinuousClock.now < deadline { await Task.yield() }
+    try await LifecycleRegressionTests().waitFor("second exit recorded") { await controller.lastExit == 7 }
 
     #expect(await controller.state == .exited)
     #expect(await controller.lastExit == 7)

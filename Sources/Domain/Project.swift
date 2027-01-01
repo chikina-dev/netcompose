@@ -3,7 +3,16 @@ public struct ProjectSpec: Equatable, Sendable, Codable {
     public let services: [String: Spec]
     public let sources: [String: ImageSource]
 
-    public init(name: String, services: [String: Spec], sources: [String: ImageSource] = [:]) {
+    public let unattachedNetworks: [NetworkConfig]?
+
+    public init(
+        name: String,
+        services: [String: Spec],
+        sources: [String: ImageSource] = [:],
+        unattachedNetworks: [NetworkConfig] = []
+    ) {
+        self.unattachedNetworks =
+            unattachedNetworks.isEmpty ? nil : unattachedNetworks.sorted { $0.name < $1.name }
         self.name = name
         self.services = services
         self.sources = sources
@@ -58,9 +67,13 @@ extension Spec {
         var fields = [String]()
 
         if image != old.image || generatedTag != old.generatedTag { fields.append("image") }
-        if command != old.command || clearCommand != old.clearCommand { fields.append("command") }
-        if entrypoint != old.entrypoint { fields.append("entrypoint") }
-        if environment != old.environment || unset != old.unset { fields.append("environment") }
+        if !sameBytes(command, old.command) || clearCommand != old.clearCommand { fields.append("command") }
+        if entrypoint != old.entrypoint || !sameBytes(entrypoint ?? [], old.entrypoint ?? []) {
+            fields.append("entrypoint")
+        }
+        if !sameBytes(environment, old.environment) || !sameBytes(unset, old.unset) {
+            fields.append("environment")
+        }
         if dns != old.dns { fields.append("dns") }
 
         if useInit != old.useInit { fields.append("init") }

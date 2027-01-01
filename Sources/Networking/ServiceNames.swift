@@ -1,4 +1,5 @@
 import Domain
+import NetworkAPI
 
 /// One address per name, selected in the querying VM's interface order.
 public struct ServiceNames: Sendable {

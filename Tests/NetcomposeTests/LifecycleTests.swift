@@ -1,5 +1,52 @@
 import Domain
+import TestModel
 import Testing
+
+extension Event {
+    fileprivate var modeled: LifecycleModel.Event {
+        switch self {
+        case .preparing: .preparing
+        case .prepared: .prepared
+        case .starting: .starting
+        case .started: .started
+        case .stopping: .stopping
+        case .stopped: .stopped
+        case .exited: .exited
+        case .removing: .removing
+        case .removed: .removed
+        case .failed: .failed
+        }
+    }
+}
+
+
+@Test func everyLifecycleInputAndAdjacentPairHasAWitness() throws {
+    let events = Dictionary(uniqueKeysWithValues: Event.allCases.map { ($0.modeled, $0) })
+    #expect(Set(events.keys) == Set(LifecycleModel.Event.allCases))
+    #expect(Set(State.allCases.map(\.rawValue)) == Set(LifecycleModel.State.allCases.map(\.rawValue)))
+
+    let required = LifecycleModel.inputs
+    let trial = try Evidence.Trial(
+        required.map(Evidence.transition) + LifecycleModel.adjacent.map(Evidence.pair)
+    )
+    var observed = Set<LifecycleModel.Input>()
+    var adjacent = Set<[LifecycleModel.Input]>()
+    for path in LifecycleModel.witnesses() {
+        var state: State? = .absent
+        for input in path {
+            let current = try #require(state)
+            try #require(current.rawValue == input.state.rawValue)
+            let event = try #require(events[input.event])
+            state = Lifecycle.reduce(current, event)
+            try #require(state?.rawValue == input.destination?.rawValue, "Path: \(path)")
+            observed.insert(input)
+        }
+        if path.count > 1 { adjacent.insert(Array(path.suffix(2))) }
+    }
+    try #require(observed == Set(required))
+    try #require(adjacent == LifecycleModel.adjacent)
+    try trial.finish(.passed)
+}
 
 @Test func stopKeepsStorageAndDownRemovesIt() throws {
     #expect(Lifecycle.plan(.running, .stop) == .perform([.stop]))
@@ -25,54 +72,12 @@ import Testing
 // state even where the public behavior of multiple states is identical.
 @Test(arguments: State.allCases, Action.allCases)
 func actionMatrix(_ state: State, _ action: Action) throws {
-    let keep = Plan.perform([])
-    let create = Plan.perform([.prepare, .start])
-    let start = Plan.perform([.start])
-    let stop = Plan.perform([.stop])
-    let restart = Plan.perform([.stop, .start])
-    let exec = Plan.perform([.exec])
-    let remove = Plan.perform([.remove])
-    let stopAndRemove = Plan.perform([.stop, .remove])
-
-    let inactive: [Action: Plan] = [
-        .up: start, .start: start, .stop: keep,
-        .restart: start, .exec: .reject, .down: remove,
-    ]
-    let busy: [Action: Plan] = [
-        .up: .wait, .start: .wait, .stop: .wait,
-        .restart: .wait, .exec: .reject, .down: .wait,
-    ]
-
-    let rows: [State: [Action: Plan]] = [
-        .absent: [
-            .up: create, .start: .reject, .stop: keep,
-            .restart: .reject, .exec: .reject, .down: keep,
-        ],
-
-        .creating: busy,
-        .created: inactive,
-        .starting: busy,
-
-        .running: [
-            .up: keep, .start: keep, .stop: stop,
-            .restart: restart, .exec: exec, .down: stopAndRemove,
-        ],
-
-        .stopping: busy,
-        .stopped: inactive,
-        .exited: inactive,
-        .removing: busy,
-
-        .failed: [
-            .up: .reconcile, .start: .reject, .stop: .reconcile,
-            .restart: .reject, .exec: .reject, .down: .reconcile,
-        ],
-    ]
-
-    let expected = try #require(rows[state]?[action])
-    #expect(Lifecycle.plan(state, action) == expected)
+    let expected = try #require(actionExpectations[state]?[action])
+    let trial = try Evidence.Trial([Evidence.action(state, action, expected)])
+    let actual = Lifecycle.plan(state, action)
+    try trial.finish(actual == expected ? .passed : .failed)
+    try #require(actual == expected)
 }
-
 
 @Test func allRestartPoliciesDistinguishManualStopAndFailure() throws {
     for (name, normal, failed, afterRestart, afterManual) in [
@@ -86,6 +91,7 @@ func actionMatrix(_ state: State, _ action: Action) throws {
 
         #expect(policy.shouldRetry(exit: 0, retries: 0) == normal)
         #expect(policy.shouldRetry(exit: 7, retries: 0) == failed)
+        #expect(policy.shouldRetry(exit: nil, retries: 0) == normal)
         #expect(policy.restoreAfterDaemonRestart(manualStop: false) == afterRestart)
         #expect(policy.restoreAfterDaemonRestart(manualStop: true) == afterManual)
     }

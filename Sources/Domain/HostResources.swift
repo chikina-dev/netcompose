@@ -11,6 +11,13 @@ public struct BindMount: Codable, Equatable, Sendable {
         self.createHostPath = createHostPath
     }
 
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.source.utf8.elementsEqual(rhs.source.utf8)
+            && lhs.target.utf8.elementsEqual(rhs.target.utf8)
+            && lhs.readOnly == rhs.readOnly
+            && lhs.createHostPath == rhs.createHostPath
+    }
+
     func validate() throws {
         guard source.hasPrefix("/"), !source.contains("\0"),
             target.hasPrefix("/"), !target.contains("\0"), target != "/",

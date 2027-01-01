@@ -1,6 +1,5 @@
 import Darwin
 import Foundation
-import Networking
 
 /// macOS omits learned addresses from "ifconfig -a". Read only the bridges
 /// containing the requested gateways, and never cache vmenet numbers.

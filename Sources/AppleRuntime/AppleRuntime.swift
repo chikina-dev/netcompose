@@ -2,27 +2,39 @@ import Containerization
 import Domain
 import Foundation
 import Images
-import Networking
-import Orchestrator
+import Lifecycle
+@_spi(NetworkDriver) import NetworkAPI
+import NetworkIPC
 import Synchronization
 
-public struct AppleRuntime: Runtime {
-    public let networks = NetworkManager { try VmnetSegment($0) }
+public struct AppleRuntime: RuntimeFactory {
+    private let networks: NetworkClient
+    public var networkService: any NetworkService { networks }
     public let catalog: ImageCatalog
 
-    private var images: ImageStore { catalog.store }
-    private let services = ServiceDirectory()
+    private let services: ServiceDirectory
+    package var guestNames: (any GuestNames)? { services }
     private let vmm: VZVirtualMachineManager
 
-    public init(home: URL, layout: URL?, kernel: URL) async throws {
+    package init(
+        home: URL,
+        layout: URL?,
+        kernel: URL,
+        builder: any Builder,
+        networks: NetworkClient
+    ) async throws {
+        self.networks = networks
+        services = ServiceDirectory(networks)
         let fm = FileManager.default
         guard fm.isReadableFile(atPath: kernel.path) else {
             throw Problem("Kernel unavailable: \(kernel.path)")
         }
 
-        let catalog = try ImageCatalog(path: home.appendingPathComponent("images"))
+        let catalog = try ImageCatalog(path: home.appendingPathComponent("images"), builder: builder)
+        try Task.checkCancellation()
         try await catalog.bootstrap(layout: layout)
-        let initImage = try await catalog.store.get(reference: ImageCatalog.initImage)
+        try Task.checkCancellation()
+        let initImage = try await catalog.image(for: ImageCatalog.initImage)
 
         let disk = home.appendingPathComponent("vminit-\(ImageCatalog.initVersion).ext4")
         if !fm.fileExists(atPath: disk.path) {
@@ -30,60 +42,74 @@ public struct AppleRuntime: Runtime {
             defer { try? fm.removeItem(at: temp) }
 
             _ = try await InitImage(image: initImage).initBlock(at: temp, for: .linuxArm)
+            try Task.checkCancellation()
             try fm.moveItem(at: temp, to: disk)
         }
 
         self.catalog = catalog
-        vmm = VZVirtualMachineManager(
+        vmm = Self.manager(home: home, kernel: kernel)
+    }
+
+    static func manager(home: URL, kernel: URL) -> VZVirtualMachineManager {
+        let disk = home.appendingPathComponent("vminit-\(ImageCatalog.initVersion).ext4")
+        return VZVirtualMachineManager(
             kernel: Kernel(path: kernel.resolvingSymlinksInPath(), platform: .linuxArm),
             initialFilesystem: .block(format: "ext4", source: disk.path, destination: "/", options: ["ro"])
         )
     }
 
 
+    public func detach(_ binding: NetworkBinding) async throws {
+        try await services.detach(binding)
+    }
+
     public func resolve(_ spec: Spec) async throws -> BootConfig {
-        let image = try await images.get(reference: spec.image)
-        let defaults = try await image.config(for: .current).config
+        try await catalog.resolve(spec)
+    }
 
-        let inheritCommand = spec.command.isEmpty && !spec.clearCommand && spec.entrypoint == nil
-        let command = inheritCommand ? (defaults?.cmd ?? []) : spec.command
-        let args = (spec.entrypoint ?? defaults?.entrypoint ?? []) + command
-
-        let inherited = (defaults?.env ?? []).filter { entry in
-            let name = String(entry.prefix { $0 != "=" })
-            return spec.environment[name] == nil && !spec.unset.contains(name)
+    public func unpack(_ config: BootConfig, to disk: DiskDestination) async throws -> FileHandle {
+        try await disk.create { output in
+            try await catalog.unpack(config, into: output)
         }
-        let environment = inherited + spec.environment.map { $0.key + "=" + $0.value }.sorted()
-
-        guard let first = args.first, !first.isEmpty else { throw Problem("No executable configured") }
-
-        return BootConfig(
-            spec: spec,
-            digest: image.digest,
-            arguments: args,
-            environment: environment,
-            directory: defaults?.workingDir ?? "/",
-            user: defaults?.user ?? ""
-        )
-    }
-
-    public func unpack(_ config: BootConfig, to disk: URL) async throws {
-        let image = try await images.get(reference: config.spec.image)
-        guard image.digest == config.digest else { throw Problem("Image changed during creation") }
-
-        _ = try await EXT4Unpacker(capacityInBytes: 512 << 20).unpack(image, for: .current, at: disk)
     }
 
 
-    public func launch(_ config: BootConfig, directory: URL, links: [BoundLink]) async throws -> any Guest {
+    package func launch(_ request: consuming GuestLaunch) async -> GuestStartResult {
+        let config = request.config
+        let storage = request.directory
+        let binding = request.binding
+        let publication = request.publication
+        return await GuestStartup.launch {
+            let segments =
+                binding.lease.links.isEmpty ? [] : try await networks.attach(binding).map(VmnetSegment.init)
+            return try await prepareGuest(
+                config,
+                storage: storage,
+                binding: binding,
+                segments: segments,
+                publication: publication
+            )
+        } onPreparationFailure: {
+            if !binding.lease.links.isEmpty { try? await services.detach(binding) }
+        }
+    }
+
+    private func prepareGuest(
+        _ config: BootConfig,
+        storage: LaunchDirectory,
+        binding: NetworkBinding,
+        segments: [VmnetSegment],
+        publication: LaunchPublication
+    ) async throws -> (GuestStartup, AppleGuest) {
+        let directory = try storage.verified()
+        let lease = binding.lease
         var settings = LinuxContainer.Configuration()
 
-        try configureNetwork(&settings, spec: config.spec, links: links)
+        try configureNetwork(&settings, spec: config.spec, links: lease.links, segments: segments)
         settings.mounts += try HostMounts.prepare(config.spec.mounts)
-        let hosts = try HostsFile(directory: directory, links: links)
-        if let hosts { settings.mounts.append(hosts.mount) }
+        if !lease.links.isEmpty { settings.mounts.append(HostsFile.mount) }
 
-        settings.hostname = directory.lastPathComponent
+        settings.hostname = lease.owner.service
         settings.cpus = 1
         settings.memoryInBytes = 256 << 20
         settings.useInit = config.spec.useInit
@@ -98,51 +124,66 @@ public struct AppleRuntime: Runtime {
 
 
         let disk = directory.appendingPathComponent("rootfs.ext4")
+        let manager = TrackedMachineManager(vmm)
         let container = try LinuxContainer(
             UUID().uuidString.lowercased(),
             rootfs: .block(format: "ext4", source: disk.path, destination: "/", options: []),
-            vmm: vmm,
+            vmm: manager,
             vm: VMResources(cpus: 1, memoryInBytes: 384 << 20),
             configuration: settings
         )
 
         let network = try await GuestNetwork(
+            segments: segments,
             services: services,
-            hosts: hosts,
-            ports: PublishedPorts.open(config.spec.ports, address: links.first?.link.ip)
+            hosts: lease.links.isEmpty ? nil : HostsFile(binding: binding, container: container),
+            ports: PublishedPorts.open(
+                config.spec.ports,
+                address: lease.links.first?.ip,
+                publication: publication
+            )
         )
 
-        do {
-            try await container.create()
-            try await network.publishNames()
-            try await container.start()
-        } catch {
-            try? await network.close()
-            try? await container.stop()
-            throw error
-        }
-
-        return AppleGuest(container: container, config: config, directory: directory, network: network)
+        let startup = GuestStartup(
+            create: {
+                _ = try storage.verified()
+                try await container.create()
+            },
+            installNames: { try await network.publishNames() },
+            startProcess: {
+                _ = try storage.verified()
+                try await container.start()
+            },
+            stop: { try await manager.stop(container) },
+            detach: { await network.close() }
+        )
+        return (
+            startup,
+            AppleGuest(
+                container: container,
+                manager: manager,
+                config: config,
+                directory: storage,
+                network: network
+            )
+        )
     }
 
 
     private func configureNetwork(
         _ settings: inout LinuxContainer.Configuration,
         spec: Spec,
-        links: [BoundLink]
+        links: [Link],
+        segments: [VmnetSegment]
     ) throws {
-        settings.interfaces = try links.map { link in
-            guard let segment = link.segment as? VmnetSegment else {
-                throw Problem("Invalid network adapter")
-            }
-            return try segment.interface(link.link)
-        }
+        settings.interfaces = try zip(segments, links).map { try $0.interface($1) }
 
         if !spec.dns.isEmpty {
             settings.dns = DNS(nameservers: spec.dns)
-        } else if let first = links.first, let segment = first.segment as? VmnetSegment, !segment.internalOnly
+        } else if let first = links.first,
+            spec.networks.contains(where: { $0.network.name == first.network && !$0.network.internalOnly })
         {
-            settings.dns = DNS(nameservers: [first.link.gateway])
+            settings.dns = DNS(nameservers: [first.gateway])
         }
     }
 }
@@ -150,6 +191,7 @@ public struct AppleRuntime: Runtime {
 
 /// These resources belong to one live VM, not to its longer-lived IP lease.
 private struct GuestNetwork: Sendable {
+    let segments: [VmnetSegment]
     let services: ServiceDirectory
     let hosts: HostsFile?
     let ports: PublishedPorts
@@ -158,66 +200,64 @@ private struct GuestNetwork: Sendable {
         if let hosts { try await services.join(hosts) }
     }
 
-    func close() async throws {
+    func close() async {
         await ports.close()
-        if let hosts { try await services.leave(hosts) }
+        if let hosts { await services.leave(hosts) }
     }
 }
 
 
 private final class AppleGuest: Guest {
     private let container: LinuxContainer
+    private let manager: TrackedMachineManager
     private let config: BootConfig
-    private let directory: URL
+    private let directory: LaunchDirectory
 
     private let network: GuestNetwork
 
-    private let exited: ExitSignal
-    private let completion: Task<Int32, Error>
+    private let exited = Mutex(false)
 
-    init(container: LinuxContainer, config: BootConfig, directory: URL, network: GuestNetwork) {
+    init(
+        container: LinuxContainer,
+        manager: TrackedMachineManager,
+        config: BootConfig,
+        directory: LaunchDirectory,
+        network: GuestNetwork
+    ) {
+        self.manager = manager
         self.network = network
         self.directory = directory
         self.container = container
         self.config = config
-
-        let signal = ExitSignal()
-        exited = signal
-        completion = Task {
-            let code = try await container.wait().exitCode
-            signal.done.withLock { $0 = true }
-            return code
-        }
     }
 
 
-    func wait() async throws -> Int32 { try await completion.value }
+    func wait() async throws -> Int32 {
+        let code = try await container.wait().exitCode
+        exited.withLock { $0 = true }
+        return code
+    }
 
     func stop() async throws {
-        if !exited.done.withLock({ $0 }) {
+        if !manager.isStopped, !exited.withLock({ $0 }) {
             try? await container.kill(.term)
 
             for _ in 0..<40 {
-                if exited.done.withLock({ $0 }) { break }
+                if exited.withLock({ $0 }) { break }
                 try await Task.sleep(for: .milliseconds(50))
             }
         }
 
         // Also required after a natural exit. stop forces termination if needed.
-        try await container.stop()
-        try await network.close()
+        try await manager.stop(container)
+        await network.close()
     }
 
 
-    func execute(_ arguments: [String], mode: Execution) async throws -> Int32 {
+    func execute(_ arguments: [String], mode: Execution, permit: consuming ExecPermit) async throws -> Int32 {
         let child = GuestProcess(container: container, config: config, directory: directory)
-        return try await child.run(arguments, mode: mode)
+        return try await child.run(arguments, mode: mode, permit: permit)
     }
-}
-
-
-private final class ExitSignal: Sendable {
-    let done = Mutex(false)
 }
 
 
@@ -225,9 +265,7 @@ final class AppendLog: Writer {
     private let file: FileHandle
 
     init(_ url: URL) throws {
-        let descriptor = open(url.path, O_CREAT | O_APPEND | O_CLOEXEC | O_WRONLY | O_NOFOLLOW, 0o600)
-        guard descriptor >= 0 else { throw Problem("Cannot open \(url.lastPathComponent)") }
-        file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        file = try LogAccess.append.open(url)
     }
 
     func write(_ data: Data) throws { try file.write(contentsOf: data) }

@@ -188,3 +188,20 @@ func nestedUnsupportedFieldsIncludeFullPath(_ input: String, path: String) {
         #expect(String(describing: error).contains("services.app." + path))
     }
 }
+
+
+@Test func explicitUnattachedSubnetSurvivesRenderingAndIPC() throws {
+    let project = try Compose.parse(
+        """
+        services:
+          app: {image: alpine}
+        networks:
+          later:
+            internal: true
+            ipam: {config: [{subnet: 192.168.128.0/24}]}
+        """
+    )
+    #expect(project.unattachedNetworks?.first?.subnet == "192.168.128.0/24")
+    #expect(try Compose.parse(Compose.render(project)) == project)
+    #expect(try JSONDecoder().decode(ProjectSpec.self, from: JSONEncoder().encode(project)) == project)
+}

@@ -13,6 +13,12 @@ private func request(_ input: [String]) throws -> Request {
 }
 
 
+@Test(arguments: [["recover"], ["recover", "--dry-run"], ["status", "--dry-run"]])
+func systemRejectsObsoleteRecoveryCommands(_ arguments: [String]) {
+    #expect(throws: (any Error).self) { try Invocation.parse(["system"] + arguments) }
+}
+
+
 @Test func execPassesGuestArgumentsVerbatim() throws {
     let guest = ["sh", "-c", "printf '%s' \"$1\"", "--", "-it", "--help", "-p", ""]
     let attached = try request(["exec", "-i", "-T", "app"] + guest)
@@ -56,10 +62,11 @@ private func request(_ input: [String]) throws -> Request {
         .appendingPathComponent("Examples/two-node/compose.yml")
     let options = ["-f", file.path, "-p", "override"]
 
-    guard case .foreground(let start) = try Invocation.parse(options + ["up", "client", "--build"]),
-        case .up(let project, ["client"], true) = start.command
+    guard case .request(let start) = try Invocation.parse(options + ["up", "client", "--build"]),
+        case .foregroundUp(let project, ["client"], true) = start.command
     else { throw Problem("Expected foreground up") }
 
+    #expect(start.streams)
     #expect(start.project == "override")
     #expect(project.name == start.project)
 
@@ -110,6 +117,7 @@ func rejectsInvalidCommand(_ input: [String]) {
     else { throw Problem("Expected implicit Compose discovery") }
 
     #expect(project.name == "demo")
+    #expect(!up.streams)
 }
 
 
@@ -128,6 +136,7 @@ func rejectsInvalidCommand(_ input: [String]) {
     else { throw Problem("Expected standalone up") }
 
     #expect(request.service == "node")
+    #expect(spec.image == "docker.io/library/example:local")
     #expect(spec.command == ["sh", "-c", "--help", "--network", "none"])
     #expect(spec.networks.map { $0.network.name } == ["lan", "wan"])
     #expect(spec.networks.first?.network.internalOnly == true)

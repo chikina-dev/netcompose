@@ -3,8 +3,8 @@ import Domain
 import Foundation
 import Testing
 
-extension Integration {
-    @Test func composeSessions() throws {
+extension Integration.Core {
+    @Test func composeSessions() async throws {
         let vm = try Sandbox()
         let example = Sandbox.root.appendingPathComponent("Examples/two-node/compose.yml")
         try FileManager.default.copyItem(at: example, to: vm.file)
@@ -15,7 +15,7 @@ extension Integration {
         )
 
         let yaml = try vm.cli("config")
-        try vm.start(vm.alpineArchive())
+        try vm.start(await vm.alpineArchive())
         try vm.cli("up", "-d")
         #expect(try vm.cli("exec", "client", "printenv", "MESSAGE") == "from-dotenv")
         #expect(try vm.cli("exec", "client", "ip", "-4", "addr").contains("172.29.231.3/24"))
@@ -30,7 +30,9 @@ extension Integration {
         try yaml.write(to: vm.file, atomically: true, encoding: .utf8)
 
         try checkStreams(vm)
+        try checkExecIsolation(vm)
         try checkTerminal(vm)
+        try checkTerminal(vm, interrupt: true)
         try checkForeground(vm)
 
         try vm.cli("stop")
@@ -84,7 +86,57 @@ private func checkStreams(_ vm: Sandbox) throws {
 }
 
 
+private func checkExecIsolation(_ vm: Sandbox) throws {
+    try vm.cli("exec", "-d", "server", "sh", "-ec", "echo $$ >/tmp/peer; exec sleep 120")
+    try eventually { try vm.capture(["exec", "server", "test", "-s", "/tmp/peer"]).code == 0 }
+
+    let waiting = ["exec", "server", "sh", "-ec", "sleep 120 & echo $$ $!; wait"]
+    try watch(vm, waiting) { peerOutput in
+        let peer = try expectOutput("\n", on: peerOutput).split(whereSeparator: \.isWhitespace)
+        try #require(peer.count == 2)
+
+        var group = [String]()
+        try watch(vm, waiting) { output in
+            group = try expectOutput("\n", on: output).split(whereSeparator: \.isWhitespace).map(String.init)
+            try #require(group.count == 2 && group.allSatisfy { Int($0) != nil })
+        }
+
+        // PID 1 in this image is sleep, so a dead child can remain a zombie.
+        try vm.cli(
+            "exec",
+            "server",
+            "timeout",
+            "5",
+            "sh",
+            "-ec",
+            """
+            while [ -d /proc/$1 ] || { [ -r /proc/$2/stat ] && [ "$(cut -d' ' -f3 /proc/$2/stat)" != Z ]; }; do
+              sleep 0.1
+            done
+            for pid in "$3" "$4" "$(cat /tmp/peer)"; do
+              test -r /proc/$pid/stat
+              test "$(cut -d' ' -f3 /proc/$pid/stat)" != Z
+            done
+            """,
+            "check",
+            group[0],
+            group[1],
+            String(peer[0]),
+            String(peer[1])
+        )
+    }
+}
+
+
 private func checkForeground(_ vm: Sandbox) throws {
+    try vm.cli("down", "client")
+    try watch(vm, ["up"]) { _ in
+        try eventually { try vm.cli("ps").contains("client\tstarting") }
+    }
+    try eventually { try !vm.cli("ps").contains("client\t") }
+    #expect(try vm.cli("ps").contains("server\trunning"))
+    try vm.cli("up", "-d", "client")
+
     try watch(vm, ["up"]) { try expectOutput("detached", on: $0) }
     try eventually { try vm.cli("ps").components(separatedBy: "\tstopped").count == 3 }
 
@@ -113,7 +165,7 @@ private func watch(_ vm: Sandbox, _ args: [String], body: (FileHandle) throws ->
 }
 
 
-private func checkTerminal(_ vm: Sandbox) throws {
+private func checkTerminal(_ vm: Sandbox, interrupt: Bool = false) throws {
     var master: Int32 = -1
     var slave: Int32 = -1
     try #require(openpty(&master, &slave, nil, nil, nil) == 0)
@@ -139,9 +191,13 @@ private func checkTerminal(_ vm: Sandbox) throws {
         )
     )
     try expectOutput("READY-7", on: console)
-    try console.write(contentsOf: Data("exit 42\n".utf8))
+    if interrupt {
+        process.interrupt()
+    } else {
+        try console.write(contentsOf: Data("exit 42\n".utf8))
+    }
     try waitForExit(process)
-    #expect(process.terminationStatus == 42)
+    #expect(process.terminationStatus == (interrupt ? SIGINT : 42))
 
     var after = termios()
     try #require(tcgetattr(slave, &after) == 0)

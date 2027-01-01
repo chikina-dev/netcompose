@@ -2,38 +2,44 @@ import ArgumentParser
 import Domain
 import Foundation
 import LocalAPI
+import ServiceManager
 
 private func stream(_ request: Request) throws -> Int32 {
-    try Transport.stream(request, home: Transport.home) { data, stderr in
-        try (stderr ? FileHandle.standardError : .standardOutput).write(contentsOf: data)
+    func transfer() throws -> Int32 {
+        try Transport.stream(request, home: Transport.home) { data, stderr in
+            try (stderr ? FileHandle.standardError : .standardOutput).write(contentsOf: data)
+        }
     }
+
+    if case .execute(_, _, true) = request.command {
+        return try TerminalSession().run(transfer)
+    }
+    return try transfer()
 }
 
 private func run(_ invocation: Invocation) throws -> Int32 {
-    let request: Request
+    var request: Request
     switch invocation {
+    case .system(let action):
+        print(try ServiceManager(home: Transport.home).run(action))
+        return 0
+
     case .config(let yaml):
         print(yaml, terminator: "")
         return 0
 
-    case .request(let command), .foreground(let command):
+    case .request(let command):
         request = command
     }
 
+    request.build = try ServiceManager.build()
     if request.streams { return try stream(request) }
 
     let reply = try Transport.call(request, home: Transport.home)
     FileHandle.standardOutput.write(Data(reply.stdout.utf8))
     FileHandle.standardError.write(Data(reply.stderr.utf8))
 
-    guard reply.code == 0, case .foreground = invocation else { return reply.code }
-
-    guard let identities = reply.identities else {
-        throw Problem("Daemon does not support foreground identities. Restart netcomposed.")
-    }
-
-    let follow = Request.Command.logs(identities.keys.sorted(), follow: true, attached: true)
-    return try stream(Request(project: request.project, service: "", command: follow, identities: identities))
+    return reply.code
 }
 
 

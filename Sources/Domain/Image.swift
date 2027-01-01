@@ -12,6 +12,25 @@ public struct BuildRecipe: Hashable, Codable, Sendable {
         self.args = args
         self.target = target
     }
+
+
+    // BuildKit consumes the original bytes. Swift String equality normalizes Unicode.
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.context.utf8.elementsEqual(rhs.context.utf8)
+            && lhs.dockerfile.utf8.elementsEqual(rhs.dockerfile.utf8)
+            && sameBytes(lhs.target, rhs.target)
+            && sameBytes(lhs.args, rhs.args)
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(Array(context.utf8))
+        hasher.combine(Array(dockerfile.utf8))
+        hasher.combine(target.map { Array($0.utf8) })
+        for key in args.keys.sorted() {
+            hasher.combine(Array(key.utf8))
+            hasher.combine(args[key].map { Array($0.utf8) })
+        }
+    }
 }
 
 
@@ -35,3 +54,22 @@ public enum ImageIntent: Codable, Sendable {
 }
 
 public enum RemoveImages: String, Codable, Sendable { case local, all }
+
+
+/// The saved reference records who requested an image, independent of later tag changes.
+public struct ImageUse: Codable, Hashable, Sendable {
+    package let project: String
+    package let service: String
+    package let generated: Bool
+    package let tag: String
+    package let digest: String
+    package var owner: String? { generated ? "\(project)/\(service)" : nil }
+
+    public init(project: String, service: String, boot: BootConfig) {
+        self.project = project
+        self.service = service
+        generated = boot.spec.generatedTag
+        tag = boot.spec.image
+        digest = boot.digest
+    }
+}

@@ -1,0 +1,28 @@
+:root {
+  --vp-c-brand-1: #09665e;
+  --vp-c-brand-2: #08776a;
+  --vp-c-brand-3: #107768;
+}
+.dark {
+  --vp-c-brand-1: #67dbc1;
+  --vp-c-brand-2: #47c7ab;
+  --vp-c-brand-3: #127466;
+}
+.translation {
+  color: var(--vp-c-text-2);
+  font-size: 0.85rem;
+  margin-bottom: 1.4rem;
+}
+.diagram {
+  background: #fff;
+  padding: 1rem;
+  border-radius: 8px;
+  overflow: auto;
+}
+.VPHero .image-src {
+  width: 100%;
+  max-width: 490px;
+}
+.VPHero .text {
+  text-wrap: balance;
+}
