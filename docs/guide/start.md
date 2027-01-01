@@ -1,6 +1,9 @@
 # インストールと更新
 
-Apple Silicon 搭載の Mac と macOS 26 以降が必要です。Homebrew 版には CLI と 2 つのデーモンが含まれます。Xcode、Java、Apple の `container` コマンドは不要です。
+Apple Silicon 搭載の Mac と macOS 26 以降が必要です。
+Homebrew でインストールすれば、Xcode、Java、Apple の `container` コマンドを別途用意する必要はありません。
+
+## 初めて使うとき
 
 ```sh
 brew install chikina-dev/tap/netcompose
@@ -8,19 +11,26 @@ brew services start netcompose
 netcompose system status
 ```
 
-初回は Linux カーネルと初期化用イメージの取得が終わるまで待ちます。ログイン時に自動起動したくない場合は `brew services start netcompose` の代わりに `netcompose system start` を使います。
+初回の起動には少し時間がかかります。
+Linux カーネルと、仮想マシンの初期化に使うイメージをダウンロードするためです。
+`netcompose system status` で起動を確認したら、[Mac からコンテナに ping を送ってみましょう](./lab)。
 
-[Mac と 2 台の VM](./lab) で通信を試せます。
+`brew services start netcompose` を使うと、次に Mac にログインしたときも自動で起動します。
+必要なときだけ起動するには、代わりに `netcompose system start` を実行してください。
+この場合は `netcompose system stop` で停止できます。
 
-## 更新前の確認
+## Homebrew で更新する
 
-既定の保存場所は `~/Library/Application Support/netcompose` です。デーモンを止めてから、このディレクトリ全体と、必要なホスト共有データを退避してください。`NETCOMPOSE_HOME` を設定している場合はその場所を使います。
+まず、今使っているデーモンを停止します。
 
 ```sh
 brew services stop netcompose
 ```
 
-ここで保存領域をバックアップしてから、更新に進みます。
+**v0.1.0 から更新する場合は、ここでバックアップを取ってください。**
+既定の保存先は `~/Library/Application Support/netcompose` です。
+`NETCOMPOSE_HOME` を設定している場合は、そのディレクトリを丸ごとコピーします。
+ホストから共有しているファイルは別途バックアップしてください。
 
 ```sh
 brew update
@@ -29,11 +39,14 @@ brew services start netcompose
 netcompose system status
 ```
 
-## v0.1.0 を使用していた場合
+v0.2.0 を初めて起動すると、デーモンが v0.1.0 の設定（形式 v1 と v2）、書き込み層、ログ、手動で停止したかどうかを引き継ぎます。
+コピーを確認した旧ファイルから順に削除するため、デーモンの起動途中でエラーが出ても移行は進んでいることがあります。
 
-初回起動で旧設定 v1・v2、書き込み層、ログ、手動停止状態を移行します。移行先を確認してから旧ファイルを削除します。起動完了前に移行が進むため、旧バイナリだけに戻しても復元できません。旧版へ戻す場合はデーモンを止め、退避した保存領域を旧版と一緒に使ってください。
+旧版に戻すには、デーモンを停止してから、旧版のバイナリとバックアップしたデータを一緒に戻します。
+CLI と 2 つのデーモンは必ず同じ配布版でそろえてください。
+開発中のビルドで作成したデータの移行はサポートしていません。
 
-CLI と両デーモンは同じ配布物で揃えてください。開発途中の保存形式は移行対象外です。移行が止まったときは旧データを消さずに [復旧手順](./recovery) を確認してください。
+[移行が途中で止まった場合の対処](./recovery)
 
 ## アンインストール
 
@@ -42,4 +55,4 @@ brew services stop netcompose
 brew uninstall netcompose
 ```
 
-保存領域は残ります。
+コンテナのデータは保存先に残ります。

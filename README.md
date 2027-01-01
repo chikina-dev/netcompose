@@ -1,47 +1,51 @@
 # netcompose
 
-Apple Silicon Mac で、Compose 形式の YAML から Linux コンテナとネットワークを起動する CLI です。IPv4 アドレスを指定すると、アプリが起動する前にその IP が割り当てられます。MAC アドレスは自動生成されます。
+[![CI](https://github.com/chikina-dev/netcompose/actions/workflows/ci.yml/badge.svg)](https://github.com/chikina-dev/netcompose/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/chikina-dev/netcompose)](https://github.com/chikina-dev/netcompose/releases/latest)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-[ドキュメント](https://chikina-dev.github.io/netcompose/) · [English](https://chikina-dev.github.io/netcompose/en/) · [設計原則](https://chikina-dev.github.io/netcompose/philosophy/ownership.html)
+日本語 · [English](README.en.md)　|　[ドキュメント](https://chikina-dev.github.io/netcompose/) · [CLI](https://chikina-dev.github.io/netcompose/reference/cli.html) · [構成例](Examples/)
+
+netcompose は、Apple Silicon Mac で Linux コンテナを起動する CLI です。
+`compose.yml` に固定 IP を書くと、Mac からそのアドレスでコンテナに直接アクセスできます。
+
+たとえば、同じポート番号で動く Web サーバーを 2 台立ち上げて、IP アドレスで接続先を切り替えられます。
+コンテナごとに Mac 側のポート番号を変える必要はありません。
+
+[Apple Containerization](https://github.com/apple/containerization) を使い、コンテナごとに軽量な Linux VM を起動します。
+ネットワークは NAT、ホスト限定、NIC なしから選べます。
+1 台の VM に複数の NIC を接続することもできます。
 
 ## インストール
 
-Apple Silicon 搭載の Mac と macOS 26 以降が必要です。以下の手順では Xcode は不要です。
+Apple Silicon 搭載の Mac と macOS 26 以降が必要です。
 
 ```sh
 brew install chikina-dev/tap/netcompose
-```
-
-### 初回の準備
-
-```sh
 brew services start netcompose
+netcompose system status
 ```
 
-初回起動時に Linux カーネルと VM の初期化用イメージを自動取得します。Dockerfile を初めてビルドするときには BuildKit のイメージも取得します。
+初回起動時に Linux カーネルと初期化用イメージをダウンロードします。
+ログイン時の自動起動が不要なら、2 行目の代わりに `netcompose system start` を使ってください。
 
-ログイン時の自動起動が不要なら、`netcompose system start` で起動できます。`netcompose system status` で稼働状況を確認し、`netcompose system stop` で停止します。
+> [!IMPORTANT]
+> v0.1.0 から更新する場合は、先にデーモンを止めて保存先をバックアップしてください。
+> 初回起動で旧データの移行が始まります。[更新手順](https://chikina-dev.github.io/netcompose/guide/start.html)
 
-処理が途中で止まった場合は `netcompose system status` で対象と理由を確認できます。[復旧手順](https://chikina-dev.github.io/netcompose/guide/recovery.html) も参照してください。
+## 固定 IP で nginx を起動する
 
-## 固定 IP で2台をつなぐ
-
-次の内容を `compose.yml` に保存します。サブネットには LAN や VPN などと重ならない範囲を使ってください。
+空のディレクトリに次の `compose.yml` を保存します。
+例のサブネットが LAN や VPN と重なる場合は、サブネットと固定 IP を一緒に変更してください。
 
 ```yaml
 name: demo
 services:
-  server:
-    image: alpine:3.22
-    command: [sleep, "3600"]
+  web:
+    image: nginx:alpine
     networks:
       lan:
         ipv4_address: 172.29.231.2
-  client:
-    image: alpine:3.22
-    command: [sleep, "3600"]
-    depends_on: [server]
-    networks: [lan]
 
 networks:
   lan:
@@ -51,51 +55,34 @@ networks:
         - subnet: 172.29.231.0/24
 ```
 
+Mac のターミナルで次のコマンドを実行します。
+
 ```sh
 netcompose up -d
 netcompose interfaces
-ping -c 1 172.29.231.2
-netcompose exec client ping -c 1 server
-netcompose down
+curl http://172.29.231.2/
 ```
 
-`server` は `172.29.231.2`、`client` は空き IP を使います。Mac からは固定 IP に直接アクセスできます。同じ仮想 LAN 上の VM 間ではサービス名も使えます。
+`curl` で nginx の初期ページが返ってきたら、Mac から仮想 LAN 経由で接続できています。
+`internal: true` のネットワークでも、Mac とコンテナの間で通信できます。
 
-## よく使う操作
+試し終えたら `netcompose down` でコンテナと書き込み層、ログを削除します。
+データを残して停止するには `netcompose stop` を使い、`netcompose start` で再開します。
 
-| コマンド | 用途 |
-| --- | --- |
-| `netcompose config` | 変数を展開して設定を確認 |
-| `netcompose up --build -d` | Dockerfile からビルドして起動 |
-| `netcompose ps` | サービスの状態を確認 |
-| `netcompose logs -f server` | ログを追跡 |
-| `netcompose exec -it client sh` | コンテナ内のシェルを起動 |
-| `netcompose stop` / `netcompose start` | 書き込み層を保持して停止・再開 |
-| `netcompose down` | VM、書き込み層、ログを削除。共有元とイメージは保持 |
+## 使い方
 
-`down` の成功後も旧ディスクの物理削除が残る場合があります。残った処理は `netcompose system status` で確認できます。
+- [2 台のコンテナをつないで、サービス名で通信する](https://chikina-dev.github.io/netcompose/guide/lab.html)
+- [Mac で編集した HTML を nginx で配信する](https://chikina-dev.github.io/netcompose/guide/development.html)
+- [対応する Compose YAML の項目](https://chikina-dev.github.io/netcompose/reference/compose.html)
+- [起動やネットワークの問題を調べる](https://chikina-dev.github.io/netcompose/guide/recovery.html)
 
-設定が変わった場合、`up` は差分を表示します。再作成が必要な場合はデータを退避してから `down` と `up` を実行してください。
+## 開発に参加する
 
-## 対応範囲
+[開発ガイド](CONTRIBUTING.md) に、ソースからのビルド方法とテスト手順をまとめています。
+不具合の報告には [Issues](https://github.com/chikina-dev/netcompose/issues) を使ってください。
+macOS と netcompose のバージョン、再現できる最小の構成、実行したコマンドがあると調査しやすくなります。
+環境変数の値や認証情報は伏せてください。
 
-- `build` はローカルの Dockerfile から `linux/arm64` イメージを作成します。`context`、`dockerfile`、`args`、`target` を指定できます。ベースイメージには認証不要のものを使ってください。
-- [ネットワーク](Examples/two-node/compose.yml) は既定で NAT です。`internal: true` でホスト限定、`network_mode: none` で NIC なしになります。
-- NIC を有効にすると、同じプロジェクトでネットワークを共有する VM の `/etc/hosts` にサービス名を反映します。アプリの起動前から名前を引けるため、接続先の準備ができているかは別途確認してください。
-- `ports` は TCP・UDP を Mac の `127.0.0.1` に公開します。`volumes` ではホストのファイルやディレクトリを共有できます。書き込みを禁止する場合は `:ro` を付けます。[nginx の構成例](Examples/development/compose.yml) では、Mac から `http://127.0.0.1:8080` にアクセスできます。
+## ライセンス
 
-## 更新と削除
-
-**v0.1.0 からの更新前に** デーモンを停止して保存領域全体をバックアップしてください。初回起動で設定、書き込み層、ログ、手動停止状態を移行し、確認済みの旧ファイルを削除します。旧版に戻すには退避したデータも必要です。[更新手順](https://chikina-dev.github.io/netcompose/guide/start.html) を確認してください。
-
-```sh
-brew services stop netcompose
-# 保存領域を退避してから更新
-brew update
-brew upgrade netcompose
-brew services start netcompose
-```
-
-削除する場合はサービスを停止し、`brew uninstall netcompose` を実行します。`~/Library/Application Support/netcompose` のデータは残ります。
-
-[開発とテスト](CONTRIBUTING.md)
+[MIT](LICENSE) © chikina-dev

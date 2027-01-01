@@ -1,8 +1,7 @@
-# 開発とビルド
+# Mac で編集した HTML をコンテナから配信する
 
-## Mac で編集し、VM で配信する
-
-次の例を `compose.yml` に保存します。`public` は Mac 上のディレクトリです。`:ro` を付けるとゲストからの書き込みを防げます。
+nginx の設定を変えずに、Mac 上のファイルを使ってページを更新してみます。
+空のディレクトリに次の `compose.yml` を保存してください。
 
 ```yaml
 name: development
@@ -21,6 +20,8 @@ services:
     depends_on: [web]
 ```
 
+## HTML を用意して nginx を起動する
+
 ```sh
 mkdir -p public
 printf 'Hello from macOS\n' > public/index.html
@@ -28,17 +29,28 @@ netcompose up -d
 curl "http://127.0.0.1:${WEB_PORT:-8080}/"
 ```
 
-Mac で `public/index.html` を更新し、再度 curl を実行します。ポートが使用中なら起動前に `WEB_PORT` を変更してください。実験が終わったら `netcompose down` で片付けます。
+`Hello from macOS` と返ってきたら、Mac 側で `public/index.html` を書き換えて、もう一度 curl を実行してください。
+nginx は同じファイルを読み取るので、イメージを作り直さずに変更を確認できます。
+`:ro` を付けているため、コンテナからこのファイルには書き込めません。
 
-## Dockerfile から作る
+8080 番をすでに使っている場合は、起動前に `WEB_PORT` に空いているポート番号を設定します。
+試し終えたら `netcompose down` を実行してください。
+Mac の `public` ディレクトリは残ります。
 
-空の別ディレクトリに以下の Dockerfile と `compose.yml` を用意します。
+## イメージにファイルを含める場合
+
+次はビルド時にファイルを作ります。
+別の空ディレクトリに、次の 2 ファイルを保存してください。
+
+**Dockerfile**
 
 ```dockerfile
 FROM alpine:3.22
 RUN echo ready > /message
 CMD ["sleep", "3600"]
 ```
+
+**compose.yml**
 
 ```yaml
 name: local
@@ -47,10 +59,14 @@ services:
     build: .
 ```
 
+初回はビルド用の VM が起動します。
+`cat` で `ready` と表示されれば、ビルド中に作ったファイルをコンテナから読めています。
+
 ```sh
 netcompose up --build -d
 netcompose exec app cat /message
 netcompose down
 ```
 
-初回のビルドでは専用 VM を準備します。ビルド済みイメージの更新と、既存の書き込み層の更新は別の操作です。再作成が必要な場合は、必要なデータを退避してから `down` と `up` を実行します。
+既存のコンテナは、イメージを作り直しても以前の書き込み層を使い続けます。
+作り直す場合は必要なファイルを退避してから、`down` と `up` を実行してください。

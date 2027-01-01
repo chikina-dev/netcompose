@@ -1,6 +1,8 @@
 # Installation and updates
 
-Use an Apple silicon Mac running macOS 26 or later. Homebrew installs the CLI and both daemons. Xcode, Java and Apple’s `container` command are optional for users.
+You need an Apple silicon Mac running macOS 26 or later. Homebrew installs everything needed to run netcompose, including the CLI and two daemons. You can skip Xcode, Java and Apple’s `container` command.
+
+## First start
 
 ```sh
 brew install chikina-dev/tap/netcompose
@@ -8,19 +10,19 @@ brew services start netcompose
 netcompose system status
 ```
 
-Wait for the first kernel and initialization image download. To start only for this session, replace `brew services start netcompose` with `netcompose system start`.
+The first start downloads a Linux kernel and the VM initialization image. Once `netcompose system status` shows the service is running, [ping a container from your Mac](./lab).
 
-Try [Your Mac and two VMs](./lab).
+Homebrew starts the service again when you log in. For on-demand use, replace `brew services start netcompose` with `netcompose system start` and stop it with `netcompose system stop`.
 
-## Before updating
+## Update with Homebrew
 
-Stop the daemon and back up the entire data directory, plus any host files you want to preserve. The default is `~/Library/Application Support/netcompose`. Use your configured path if you set `NETCOMPOSE_HOME`.
+Stop the current daemon first.
 
 ```sh
 brew services stop netcompose
 ```
 
-Back up the data directory now, before upgrading.
+**Back up your data here before upgrading from v0.1.0.** Copy the entire `~/Library/Application Support/netcompose` directory or your custom `NETCOMPOSE_HOME`. Back up shared host files separately.
 
 ```sh
 brew update
@@ -29,11 +31,11 @@ brew services start netcompose
 netcompose system status
 ```
 
-## Upgrading from v0.1.0
+The first start of v0.2.0 imports settings (formats v1 and v2), writable layers, logs and manual stops from v0.1.0. The importer removes each original after verifying its copy. Migration may have progressed even if startup failed.
 
-The first start migrates configuration versions 1 and 2, writable disks, logs and manual stop state. Verified copies replace the original files. Migration can progress before startup completes. To roll back, stop the daemon and restore the backup together with the older binaries.
+To roll back, stop the daemon and restore both the old binaries and the data backup. Keep all three executables on the same release. Migration from development builds is unsupported.
 
-Use the CLI and both daemons from the same distribution. Development snapshots have no migration guarantee. If migration stops, preserve the data and follow [Troubleshooting](./recovery).
+[Recover from an interrupted import](./recovery)
 
 ## Uninstall
 
@@ -42,4 +44,4 @@ brew services stop netcompose
 brew uninstall netcompose
 ```
 
-The data directory remains.
+Container data stays on disk.

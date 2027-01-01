@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Check daemon health first, then narrow the investigation to one project and service.
+If you cannot reach `server` in [the two-container example](./lab), start here. For other configurations replace `pair` with your project name and `server` with the service name.
 
 ```sh
 netcompose system status
@@ -9,17 +9,28 @@ netcompose -p pair interfaces
 netcompose -p pair logs server
 ```
 
-| Symptom | What to check |
-|---|---|
-| CLI cannot connect | Check that the binaries and `NETCOMPOSE_HOME` match. Restart using your chosen service manager. |
-| Fixed subnet unavailable | Check LANs, VPNs and existing projects. Retry the failed explicit command after resolving the conflict. |
-| `restarting` and `network retry` | A retry is scheduled. If the budget runs out, inspect the `Blocked` entry and run `netcompose start server` once the range is available. |
-| Unconfirmed connection after the network daemon changes | Use `stop` on the affected service, then `start` after the stop completes. |
-| The name resolves but connections fail | Check logs and the listening address. Hosts entries can precede application readiness. |
-| Work remains after removal | Disk reclamation or confirmation may still be pending. Resolve the reported cause and check again. |
+## Cannot connect to the daemon
 
-## Interrupted migration
+Check `system status`. If the daemon is running, verify that the CLI and daemon versions match and that both use the same `NETCOMPOSE_HOME`.
 
-Keep both the source and the destination. A missing copy or a mismatched owner prevents completion. Check free space and disk locks, then restart once the cause has been resolved. Never run two daemons against the same data directory, including older versions.
+## ps shows restarting
 
-An unowned `.creating-<UUID>` directory in the old layout remains pending to protect its contents. Stop the daemon, back up the entire home and verify that no service uses the directory. Only then move it outside the data directory and restart.
+If `system status` reports `network retry`, the daemon is retrying network allocation. Look for duplicate static addresses and subnets that overlap Wi-Fi or VPN routes.
+
+When retries run out, the `Blocked` line identifies the service and network. Resolve the conflict and run `netcompose start server`. If the first `up` failed before creating the container, repeat `up`.
+
+For an unconfirmed connection after a network daemon restart, run `netcompose stop server`, then `netcompose start server`.
+
+## The name resolves but the connection fails
+
+The guest gets its `/etc/hosts` entries before the application starts. Compare the address in `interfaces` with the one the app listens on. Check `logs` for startup errors.
+
+## Cleanup remains after down
+
+The daemon tracks the old disk until removal is safe. Check the reason in `system status` and stop any process holding the disk open.
+
+## Migration stopped
+
+Keep both the source files and their copies. Check available disk space and make sure the old daemon has stopped. Restart after fixing the cause. If the command reports `Imported`, the import succeeded. Check your selection and rerun the command.
+
+Files of unknown ownership in an old `.creating-<UUID>` directory are preserved. Stop the daemon, back up the whole data directory and verify that no service uses the files. Only then move that directory outside the data directory and restart.

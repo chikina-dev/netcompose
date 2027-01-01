@@ -1,20 +1,20 @@
-# State and ownership
+# Distinguishing containers with the same name
 
-## Names can outlive their owners
+Imagine deleting `web`, creating a new `web`, then receiving a delayed exit notice for the first VM. Cleaning up the logs by name alone could delete the replacement’s logs.
 
-A VM exit notice may arrive after `down` and the creation of another `web`. Acting on the name alone could stop the new VM.
+At admission, the daemon binds each service name to a container ID. A restart reuses the disk, so the controller also checks a new ID assigned to each VM launch.
 
-Users select by name. Once accepted, an operation retains the project, container and launch identities. An old notice can complete cleanup only for the generation it identifies.
+## Who records an exit?
 
-## Limit what a caller can change
+An exit observer knows which VM stopped and its exit code. It may not know how many restarts have occurred or whether the user ran `stop` in the meantime. Writing back its entire snapshot could erase the stop.
 
-An exit observer reports the exit code. The history owner decides retry counts and deadlines. Writing back an entire stale record could restore attempts that were already spent.
+The observer reports the VM identity and exit code. The component responsible for restart history checks the current stop request and attempt count before deciding what to do. We call the component that makes these decisions the owner of the state.
 
-- Use enums for mutually exclusive results of one attempt.
-- Keep separate receipts for effects that can fail independently.
-- Derive state from its authoritative records when reading.
-- Types constrain the information passed across a boundary. Recheck the target, generation, authority and deadline immediately before writing or dispatching.
+## Design choices
 
-## Keep one enforcement point
+- Use enums for mutually exclusive outcomes of one attempt.
+- Returning an address can fail after the VM stops. Keep separate completion records for independently retryable operations.
+- Derive state when reading instead of keeping redundant flags up to date.
+- A VM may be replaced or a deadline may expire after reservation. Check conditions again immediately before writing or sending.
 
-A special path around validation lets recovery and normal operation disagree. Give the owner the required operation and enforce its conditions on every path. A new abstraction should eliminate a decision or make an invalid state impossible to construct.
+If recovery cannot use the regular API, identify the missing condition. A shortcut can make identical states behave differently depending on the entry point. A new type or API should prevent a specific mistake or remove a decision from the caller.

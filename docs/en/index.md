@@ -2,26 +2,26 @@
 layout: home
 hero:
   name: netcompose
-  text: A virtual LAN for your Mac
-  tagline: Define Linux containers, networks and static IPv4 addresses in Compose YAML. Connect directly from your Mac.
+  text: Static IPs for Linux containers on Mac
+  tagline: Connect from macOS using the address you set in compose.yml. No port forwarding required.
   image:
     src: /pair.svg
-    alt: A Mac and two Alpine VMs on a shared virtual LAN
+    alt: A Mac, a server with a fixed address and a client with an automatic address on one virtual LAN
   actions:
     - theme: brand
       text: Install
       link: /en/guide/start
     - theme: alt
-      text: Connect two VMs
+      text: Ping a container from macOS
       link: /en/guide/lab
 features:
-  - title: Static and automatic IPs
-    details: Pin the server address and let the client take a free address.
-    link: /en/reference/network
-  - title: Resolve names at startup
-    details: Guests get service names for shared networks in /etc/hosts before their apps start.
-    link: /en/architecture/network
-  - title: Recover interrupted work
-    details: See what remains after a stop, restart or removal and how to resume it.
+  - title: Connect two containers
+    details: Assign 172.29.231.2 to server. From client you can also reach it by name.
+    link: /en/guide/lab
+  - title: Serve local HTML with nginx
+    details: Mount a directory from your Mac and see your edits in the browser.
+    link: /en/guide/development
+  - title: Diagnose startup errors
+    details: Find duplicate addresses and subnet conflicts using the CLI.
     link: /en/guide/recovery
 ---

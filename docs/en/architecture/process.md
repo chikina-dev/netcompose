@@ -9,9 +9,11 @@
   R --> G[Linux VM]
   V --- G" />
 
+`netcompose config` runs entirely in the CLI. With `netcompose up -d`, containers keep running after you close the terminal. Two daemons on the Mac manage the VMs and their networks.
+
 ## Three executables on your Mac
 
-- `netcompose` parses arguments and resolves the Compose project. The `config` command finishes locally. Requests travel over a Unix domain socket, including interactive streams and disconnects.
+- `netcompose` parses arguments and resolves the Compose project. The `config` command finishes locally. Requests travel over a Unix domain socket, including interactive streams for `exec -it` and disconnects.
 - `netcomposed` prepares storage and restores projects. It starts periodic reconciliation before accepting new commands.
 - `netcompose-networkd` reserves virtual networks and manages leases and attachments. It passes network references to the VM runtime over XPC.
 

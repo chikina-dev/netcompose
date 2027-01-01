@@ -14,6 +14,11 @@ function pages(dir = ".") {
 }
 const read = (file) => readFileSync(file, "utf8");
 const source = pages();
+const examples = (text) => text.match(/^```[^\n]*\n[\s\S]*?^```$/gm) ?? [];
+const readme = read("../README.md");
+const english = read("../README.en.md");
+deepStrictEqual(examples(readme), examples(english), "README examples");
+ok(readme.includes("(README.en.md)") && english.includes("(README.md)"));
 deepStrictEqual(
   pages("en").map((s) => s.slice(3)),
   source,
@@ -24,10 +29,9 @@ for (const file of source) {
     read("../CONTRIBUTING.md"),
   );
   const en = read("en/" + file);
-  const blocks = (s) => s.match(/^```[^\n]*\n[\s\S]*?^```$/gm) ?? [];
   const options = (s) =>
     Array.from(s.matchAll(/(?<![a-zA-Z0-9-])(--?[a-zA-Z][\w-]*)\b/gm), (m) => m[1]).sort();
-  deepStrictEqual(blocks(jp), blocks(en), file + " examples");
+  deepStrictEqual(examples(jp), examples(en), file + " examples");
   deepStrictEqual(options(jp), options(en), file + " command flags");
   if (file.startsWith("reference/")) {
     const keys = (s) => Array.from(s.matchAll(/^\| `([^`]+)` \|/gm), (m) => m[1]);

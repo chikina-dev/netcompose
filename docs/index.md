@@ -2,26 +2,26 @@
 layout: home
 hero:
   name: netcompose
-  text: Mac とつながる<br>仮想 LAN
-  tagline: Compose YAML で Linux コンテナの接続先と固定 IPv4 を指定。Mac のターミナルから、その IP に直接アクセスできます。
+  text: Mac 上のコンテナに<br>固定 IP を割り当てる
+  tagline: compose.yml に書いた IP アドレスで、Mac から Linux コンテナに直接接続できます。ポート転送の設定は不要です。
   image:
     src: /pair.svg
-    alt: 同じ仮想 LAN に参加する Mac と 2 台の Alpine VM
+    alt: Mac、固定 IP の server、自動割り当ての client が同じ仮想 LAN に接続した図
   actions:
     - theme: brand
       text: インストール
       link: /guide/start
     - theme: alt
-      text: 2 台をつなぐ
+      text: Mac から ping を送る
       link: /guide/lab
 features:
-  - title: 固定 IP と自動割り当て
-    details: サーバーの IP を決め、クライアントには空きアドレスを割り当てます。
-    link: /reference/network
-  - title: 起動前に名前を解決
-    details: 共有ネットワークのサービス名を各ゲストの /etc/hosts に反映します。
-    link: /architecture/network
-  - title: 中断からの復旧
-    details: 停止、再起動、削除の途中で何が残り、どう再開するかを確認できます。
+  - title: 2 台のコンテナをつなぐ
+    details: server には 172.29.231.2 を指定します。client からは server という名前でも接続できます。
+    link: /guide/lab
+  - title: Mac で編集した HTML を配信する
+    details: ローカルのディレクトリを nginx にマウントして、ブラウザで変更を確かめます。
+    link: /guide/development
+  - title: 起動しないときに調べること
+    details: IP アドレスの重複やサブネットの競合を、コマンドの出力から調べます。
     link: /guide/recovery
 ---

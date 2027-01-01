@@ -1,16 +1,30 @@
 # Compose YAML
 
-対応する Compose 項目を以下に示します。形式の異なる設定を流用するときは、まず `netcompose config` で検証してください。プロジェクト名は `-p`、`COMPOSE_PROJECT_NAME`、`name`、設定ディレクトリの小文字名の順で決まります。変数の展開には設定ファイルと同じ場所の `.env` とプロセス環境を使用します。
+プロジェクトの設定は `compose.yml` に書きます。
+ほかの環境で使っているファイルを読み込むときは、まず `netcompose config` で、設定と変数の展開結果を確認してください。
 
-| 指定 | 動作 |
+## プロジェクト名と環境変数
+
+プロジェクト名を複数の場所で指定した場合は、次のうち最初に見つかった値を使います。
+
+1. コマンドの `-p` オプション
+2. 環境変数 `COMPOSE_PROJECT_NAME`
+3. YAML の `name`
+4. 設定ファイルがあるディレクトリの名前を小文字にしたもの
+
+変数の展開には、設定ファイルと同じ場所にある `.env` と、コマンドを実行したときの環境変数を使います。
+
+## 対応する項目
+
+| 項目 | 指定できる内容 |
 |---|---|
-| `name, services, networks` | トップレベル。services に最低 1 件必要です。 |
-| `image, build` | 少なくとも一方を指定します。build はローカルの context、dockerfile、args、target に対応します。 |
-| `pull_policy` | missing、always、never、build。同一イメージに矛盾する方針は指定できません。 |
-| `entrypoint, command, init` | イメージの実行設定を上書きします。 |
-| `environment, dns` | ゲストの環境変数と DNS サーバーを設定します。 |
-| `depends_on` | リスト形式または service_started 条件。アプリの健全性を確認する仕組みは含みません。 |
-| `volumes` | ホストからの bind マウント。読み取り専用は :ro または read_only。 |
-| `ports` | Mac のループバックに TCP・UDP を公開します。 |
-| `networks, network_mode` | 名前付きネットワークへの参加、または none で NIC なしにします。 |
-| `restart` | no、always、unless-stopped、on-failure[:N]。 |
+| `name, services, networks` | ファイルのトップレベルに記述します。`services` には 1 件以上のサービスが必要です。 |
+| `image, build` | どちらか一方、または両方を指定します。`build` にはローカルの `context`、`dockerfile`、`args`、`target` を指定できます。 |
+| `pull_policy` | `missing`、`always`、`never`、`build` のいずれか。同じイメージに `always` と `never` を混在させることはできません。 |
+| `entrypoint, command, init` | 実行するコマンドや初期化の方法を指定します。 |
+| `environment, dns` | コンテナ内の環境変数と DNS サーバーを指定します。 |
+| `depends_on` | サービス名のリストか `service_started` 条件を使います。アプリが接続を受け付けるまでは待ちません。 |
+| `volumes` | Mac のファイルやディレクトリを共有します。読み取り専用にするには `:ro` または `read_only` を指定します。 |
+| `ports` | TCP または UDP のポートを Mac の `127.0.0.1` に公開します。 |
+| `networks, network_mode` | 接続するネットワークを選びます。`network_mode: none` なら NIC を付けません。 |
+| `restart` | [再起動ポリシー](./restart) を選びます。 |

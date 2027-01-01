@@ -1,6 +1,6 @@
 # Your Mac and two VMs
 
-Ping a server directly from your Mac, then connect to the same server by name from a second VM. No `ports` entry is needed.
+Each Linux container runs in its own VM. The Mac joins the same virtual LAN as the two guests.
 
 ![Mac and two VMs connected to lan](/pair.svg)
 
@@ -33,26 +33,42 @@ networks:
         - subnet: 172.29.231.0/24
 ```
 
-## Check connectivity
+The server uses a fixed IP. The client gets a free address at startup. With `internal: true`, neither container can use this LAN for outbound internet access.
+
+## Start both containers
 
 ```sh
 netcompose config
 netcompose up -d
 netcompose interfaces
+```
+
+Inspect the expanded settings with `config`, start both containers in the background with `up -d`, then find `172.29.231.2` next to `server` in the output of `interfaces`.
+
+## From your Mac, use the IP address
+
+```sh
 ping -c 1 172.29.231.2
+```
+
+A reply from `172.29.231.2` confirms direct connectivity. The Compose file has no `ports` entry.
+
+## From the client, try the service name
+
+```sh
 netcompose exec client ping -c 1 server
+netcompose exec client cat /etc/hosts
 netcompose exec server ip route
 ```
 
-1. Inspect the resolved settings with `config`. This step starts no VMs.
-2. Check the fixed server address and the automatic client address in `interfaces`.
-3. The first ping goes from macOS over the virtual LAN. The second uses the server entry in the client’s `/etc/hosts`. macOS DNS stays unchanged.
-4. `ip route` shows the guest’s routes. Both services exit after one hour.
+This ping runs inside `client`. Its `/etc/hosts` maps `server` to the same address. The name is local to guests on the shared network. The last command prints the server’s routing table.
 
 ## Clean up
+
+Both containers exit after an hour. To remove the writable layers and logs, run the following command.
 
 ```sh
 netcompose down
 ```
 
-`down` deletes writable layers and logs. Use `stop` and `start` to resume later.
+Use `netcompose stop` and `netcompose start` to pause and resume the experiment.

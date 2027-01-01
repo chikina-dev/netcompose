@@ -27,3 +27,5 @@ Import preserves the manual stop state from v0.1.0. Keep partial copies intact a
 Status, periodic scans and shutdown use the same ownership records. Report unreadable areas as unknown even when no outstanding items have been confirmed. A failed shutdown handoff precludes a clean exit.
 
 Continue work outside a localized failure. Revalidate ownership before resuming after repair. Once automatic network retries are exhausted, scans, restarts and rejected commands grant no additional sends. Only an accepted explicit request matching the original scope and intent can resume that transaction.
+
+If cleanup of the old files stalls after the database switch, a stop request still applies to the imported disk. Its saved state and the pending cleanup record change in the same transaction. If an import completes during a command that started before the new identities existed, the CLI asks you to repeat the command. The first command cannot launch a newly identified VM.

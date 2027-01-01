@@ -1,27 +1,40 @@
-# Lifecycle
+# From startup to shutdown
 
-## From admission to publication
+## Starting db and app together
 
-`Application` handles I/O. `Orchestrator` selects targets, resolves conflicts and coordinates multi-service transactions. Owners in `Lifecycle` decide when work is eligible. `Persistence` and `AppleRuntime` implement storage and runtime contracts.
+Suppose you run `netcompose up -d` for a project where `app` depends on `db`. The database may start successfully only for the app to fail. But if the app has to wait for the entire project to become available before using the database, startup can never finish.
 
-| Owner | Authoritative facts |
+Services within the same `up` can use a prepared dependency. The CLI reports success only after the daemon has recorded the outcome for every service. This point is called batch publication. It governs what users see in `ps`, when they can use `exec` and logs, and when host port forwarding opens.
+
+Before commitment a failure rolls back only work prepared for this operation, preserving existing VMs. If a reply goes missing after commitment, the daemon queries the network daemon for the outcome of the same transaction.
+
+## What must be true before launch?
+
+The daemon records the selected services and dependencies and stores the resolved image settings. The launch controller checks eight conditions.
+
+| Condition | Check |
 |---|---|
-| Operation | Original targets, command order and individual outcomes |
-| Project | Name bindings, candidates and the commit or withdrawal decision |
-| Container | Stop intent, attempts, VM generations and exits |
-| Network | Declarations, attachments, leases and return receipts |
-| Disk | Physical identity, membership, retirement and reclamation |
+| Reason | Is the start request or scheduled restart still valid? |
+| Membership | Does the service still identify the same container? |
+| Prior VM | Has the previous user of the disk stopped? |
+| Dependencies | Are the dependencies required for this launch available? |
+| Storage | Do the files match the recorded disk? |
+| Network | Can the VM use all requested interfaces? |
+| Time | Has the retry delay elapsed and is the deadline still open? |
+| Attempts | Is another attempt allowed? |
 
-`up` freezes the selection including dependencies and stores resolved configuration. Launch checks cover reason, membership, absence of the prior instance, dependencies, storage, network, time and budget. Repeat the checks at reservation and immediately before dispatch. All blockers must clear.
+Restoring network connectivity alone cannot authorize launch while a prior VM may still own the disk. The controller checks the conditions again when reserving an attempt and immediately before asking the runtime to launch.
 
-For example, app can use a prepared db within the same transaction. External success waits for the decision and every participant’s receipt. A failure before commitment withdraws candidates. A lost reply after commitment triggers reconciliation of the same transaction. Existing VMs remain distinct from new candidates.
+## Stopping during a restart
 
-## Stops racing with exits
+If the stop is accepted first, the previous restart cannot launch a VM. If launch is already underway, the daemon confirms that VM stops. A late success cannot expose it as a new running service. The exit code still belongs in that VM’s history.
 
-A newer accepted stop invalidates an undispatched restart. After dispatch, confirm the generation has stopped and prevent a late success from publishing a replacement. Recording an exit is independent of granting a restart.
+## Closing the terminal or daemon
 
-Foreground execution hands pinned service identities to the log reader. Disconnecting cannot stop a same-name replacement. A quiet stream stays open while a successor can still launch.
+Foreground `up` pins container identities when it attaches to the logs. Disconnecting cannot stop replacements with the same names. A quiet stream stays open while a restart is pending.
 
-## Returning a result
+Accepted work survives the CLI wait timeout. Exit code 2 indicates a pending operation. Shutdown closes admission and launch, then checks guest stops, network release and the handoff of remaining work.
 
-Missing or unconfirmed targets preclude success. Accepted work survives a wait timeout. Shutdown closes admission and dispatch, then checks guest stops, network retirement and outstanding handoffs.
+## Where the code lives
+
+`Application` handles command I/O. `Orchestrator` coordinates service order and conflicts, while `Lifecycle` decides when an operation can run. `Persistence` handles database and file changes. `AppleRuntime` controls the VMs.
