@@ -29,16 +29,17 @@ jobs:
       contents: read
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
-    timeout-minutes: 45
+      TEST_WIDTH: 2
+    timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
       - run: xcodebuild -version
       - name: Check tag and main history
         run: ci/release.sh tag
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '21'
@@ -48,10 +49,26 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: ci/release.sh reuse
-      - uses: ./.github/actions/verify
+      - name: Check formatting and prepare TLC graphs
+        uses: ./.github/actions/verify
+        if: steps.reuse.outputs.verified != 'true'
+      - name: Build Swift executables and tests
+        if: steps.reuse.outputs.verified != 'true'
+        run: ci/verify.sh build
+      - name: Check socket progress on one Swift worker
+        if: steps.reuse.outputs.verified != 'true'
+        timeout-minutes: 3
+        run: ci/verify.sh sockets
+      - name: Run Swift tests and check TLC conformance
         if: steps.reuse.outputs.verified != 'true'
         env:
           NETCOMPOSE_EVIDENCE: ${{ runner.temp }}/verification
+        run: ci/verify.sh check
+      - name: Verify requirement coverage and checksums
+        if: steps.reuse.outputs.verified != 'true'
+        env:
+          NETCOMPOSE_EVIDENCE: ${{ runner.temp }}/verification
+        run: ci/verify.sh evidence
       - name: Verify extended exploration for the tagged commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -65,9 +82,9 @@ jobs:
       contents: read
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -95,7 +112,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v8
@@ -106,6 +123,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: ci/release.sh publish
+
   homebrew:
     needs: publish
     uses: ./.github/workflows/homebrew.yml

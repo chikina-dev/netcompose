@@ -1,5 +1,5 @@
-name: Verify lifecycle and package
-description: Check the current specification against the executable and its observed transitions.
+name: Prepare verification
+description: Verify formatting and restore the checked TLC graphs for this toolchain.
 runs:
   using: composite
   steps:
@@ -11,6 +11,3 @@ runs:
       with:
         path: .build/verified-models/${{ steps.models.outputs.key }}
         key: tlc-${{ steps.models.outputs.key }}
-    - name: Check Swift and TLC conformance
-      shell: bash
-      run: ci/verify.sh check

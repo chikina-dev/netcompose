@@ -21,6 +21,14 @@ toolchain() {
   write_environment > "$NETCOMPOSE_EVIDENCE/environment.txt"
 }
 
+# The socket client and its server share one test process. Exercise them
+# with one cooperative worker before scheduling the complete suite.
+socket_progress() {
+  unset NETCOMPOSE_EVIDENCE
+  LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 swift test --skip-build --disable-automatic-resolution \
+    --filter 'localRoundTripAndSingleOwner|streamedRepliesPreserveBytesAndStatus|delayedReaderObservesDisconnectEvenWhenInputIsFull'
+}
+
 extended() {
   make extended
   write_extended_environment > verification/extended/complete.txt
@@ -47,18 +55,16 @@ models() {
   echo "key=$key" >> "$GITHUB_OUTPUT"
 }
 
-check() {
-  make check
-  make check-evidence
-}
-
 case "${1:-}" in
   models) models ;;
-  check) check ;;
+  build) make compile BUILD_FLAGS=--build-tests ;;
+  sockets) socket_progress ;;
+  check) make check ;;
+  evidence) make check-evidence ;;
   scope) scope ;;
   toolchain) toolchain ;;
   extended) extended ;;
   core) core ;;
   summary) summary ;;
-  *) echo "Usage: $0 {scope|toolchain|models|check|extended|core|summary}" >&2; exit 2 ;;
+  *) echo "Usage: $0 {scope|toolchain|models|build|sockets|check|evidence|extended|core|summary}" >&2; exit 2 ;;
 esac

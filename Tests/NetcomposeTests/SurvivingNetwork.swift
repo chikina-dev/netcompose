@@ -48,7 +48,7 @@ actor SurvivingNetwork: NetworkService {
                 service: String(decoding: encoded, as: UTF8.self),
                 command: .status
             )
-            let result = try await Task.detached { try Transport.call(request, home: endpoint) }.value
+            let result = try await withBlockingClient { try Transport.call(request, home: endpoint) }
             guard result.code == 0 else { throw Problem(result.stderr) }
             return try JSONDecoder().decode(NetworkSnapshot.self, from: Data(result.stdout.utf8))
         }

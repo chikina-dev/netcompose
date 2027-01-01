@@ -12,6 +12,16 @@ import Testing
 @testable import Persistence
 @testable import ServiceManager
 
+// The real CLI blocks in a different process. A synchronous socket read on a
+// Swift worker can starve the in-process daemon, even inside Task.detached.
+func withBlockingClient<Value: Sendable>(
+    _ body: @escaping @Sendable () throws -> Value
+) async throws -> Value {
+    try await withCheckedThrowingContinuation { continuation in
+        Thread.detachNewThread { continuation.resume(with: Result(catching: body)) }
+    }
+}
+
 @Test func shutdownReceiptIsScopedToOneLockOwner() throws {
     let home = URL(fileURLWithPath: "/private/tmp/nc-\(UUID())")
     defer { try? FileManager.default.removeItem(at: home) }
@@ -83,9 +93,9 @@ import Testing
     try listener.serve { request in Output(code: 7, stdout: request.service, stderr: request.project) }
     defer { listener.close() }
 
-    let output = try await Task.detached {
+    let output = try await withBlockingClient {
         try Transport.call(Request(project: "sample", service: "web", command: .status), home: dir)
-    }.value
+    }
 
     #expect(output.code == 7)
     #expect(output.stdout == "web")
@@ -130,11 +140,11 @@ import Testing
         service: "test",
         command: .execute(["test"], interactive: false, tty: false)
     )
-    let result = try await Task.detached {
+    let result = try await withBlockingClient {
         var data = Data()
         let code = try Transport.stream(request, home: dir) { chunk, _ in data.append(chunk) }
         return (code, data)
-    }.value
+    }
 
     #expect(result.0 == 17)
     #expect(result.1 == Data([0, 1, 255]) + Data("err".utf8))
@@ -197,12 +207,15 @@ func disconnectCannotKillReplyWriter(verifiedFirst: Bool) async throws {
         return 0
     }
 
-    guard case .inputCredit(let slots) = try Frame.read(Packet.self, from: client) else {
-        throw Problem("Expected initial stdin credits")
+    let credits = try await withBlockingClient {
+        guard case .inputCredit(let slots) = try Frame.read(Packet.self, from: client) else {
+            throw Problem("Expected initial stdin credits")
+        }
+        for _ in 0..<slots { try Frame.write(SessionInput.bytes(Data([1])), to: client) }
+        shutdown(client.fileDescriptor, SHUT_WR)
+        return slots
     }
-    #expect(slots == SessionStdin.window)
-    for _ in 0..<slots { try Frame.write(SessionInput.bytes(Data([1])), to: client) }
-    shutdown(client.fileDescriptor, SHUT_WR)
+    #expect(credits == SessionStdin.window)
 
     for await disconnects in observed { #expect(disconnects == 1) }
 }
@@ -258,14 +271,17 @@ extension RecoveryContractTests {
         try RequestHandling.serve(daemon.endpoint, on: listener, build: "fixture")
 
         var launch = Request(project: "demo", service: "app", command: .lifecycle(.up, offline))
-        try #require(try Transport.call(launch, home: root).code != 0)
+        let incompatible = try await withBlockingClient { [launch] in try Transport.call(launch, home: root) }
+        try #require(incompatible.code != 0)
         try #require(await runtime.launchRequests == 0)
         launch.build = "fixture"
         await runtime.pauseNextLaunch()
         let receipts = AsyncStream<UUID>.makeStream()
-        let response = Task.detached { [launch] in
+        let response = Task { [launch] in
             defer { receipts.continuation.finish() }
-            return try Transport.call(launch, home: root) { receipts.continuation.yield($0) }
+            return try await withBlockingClient {
+                try Transport.call(launch, home: root) { receipts.continuation.yield($0) }
+            }
         }
         var events = receipts.stream.makeAsyncIterator()
         let deadline = Task {
@@ -286,11 +302,13 @@ extension RecoveryContractTests {
             try #require(current.decision == .open)
             var lookup = Request(observing: id)
             lookup.build = "fixture"
-            try #require(try Transport.call(lookup, home: root).code == 2)
+            let pending = try await withBlockingClient { [lookup] in try Transport.call(lookup, home: root) }
+            try #require(pending.code == 2)
             await runtime.resumeLaunch()
             let done = try await response.value
             try #require(done.operationID == id)
-            try #require(try Transport.call(lookup, home: root).code == 0)
+            let final = try await withBlockingClient { [lookup] in try Transport.call(lookup, home: root) }
+            try #require(final.code == 0)
             try #require(await events.next() == nil)
         } catch {
             await runtime.resumeLaunch()
