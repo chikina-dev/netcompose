@@ -21,12 +21,12 @@ toolchain() {
   write_environment > "$NETCOMPOSE_EVIDENCE/environment.txt"
 }
 
-# The socket client and its server share one test process. Exercise them
+# The client, server and disconnect observer share one test process. Exercise them
 # with one cooperative worker before scheduling the complete suite.
 socket_progress() {
   unset NETCOMPOSE_EVIDENCE
   LIBDISPATCH_COOPERATIVE_POOL_STRICT=1 swift test --skip-build --disable-automatic-resolution \
-    --filter 'localRoundTripAndSingleOwner|streamedRepliesPreserveBytesAndStatus|delayedReaderObservesDisconnectEvenWhenInputIsFull'
+    --filter 'localRoundTripAndSingleOwner|streamedRepliesPreserveBytesAndStatus|delayedReaderObservesDisconnectEvenWhenInputIsFull|foregroundContinuation|foregroundStopRetainsTheOtherOriginalCommand'
 }
 
 extended() {

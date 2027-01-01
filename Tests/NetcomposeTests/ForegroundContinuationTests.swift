@@ -12,11 +12,16 @@ import Testing
 
 private final class SurveyPause: Sendable {
     private let release = DispatchSemaphore(value: 0)
-    private let waiting = Mutex(false)
-    var entered: Bool { waiting.withLock { $0 } }
+    private let arrived = DispatchSemaphore(value: 0)
+
+    func waitForEntry() throws {
+        guard arrived.wait(timeout: .now() + 5) == .success else {
+            throw Problem("Foreground survey did not enter")
+        }
+    }
 
     func hold() {
-        waiting.withLock { $0 = true }
+        arrived.signal()
         if release.wait(timeout: .now() + 15) != .success {
             Issue.record("Foreground survey was never released")
         }
@@ -98,35 +103,42 @@ extension LifecycleRegressionTests {
             try manager.createDirectory(at: database, withIntermediateDirectories: false)
         }
 
-        let surveyRead = SurveyPause()
-        defer {
+        // The clock and the controller each pause a synchronous actor turn.
+        // Keep both the controller blocker and the driver that releases them
+        // off the cooperative worker needed by the attachment observer.
+        try await withTaskExecutorPreference(DispatchSerialQueue(label: "test.foreground.driver")) {
+            let surveyRead = SurveyPause()
+            defer {
+                clock.sample.resume()
+                surveyRead.resume()
+            }
+            clock.arm(delayed: survey == .deadline)
+            io.disconnect()
+            try clock.sample.waitForEntry()
+            let blocker = Task(executorPreference: DispatchSerialQueue(label: "test.foreground.blocker")) {
+                await member.pauseForegroundRead(surveyRead)
+            }
+            try surveyRead.waitForEntry()
             clock.sample.resume()
+            try await waitFor("disconnect registered before controller read") {
+                await daemon.admission.blocksRetry(fixture.owner)
+            }
+            try #require(await guest.code == nil)
+            switch survey {
+            case .normal: break
+            case .recovered:
+                try #require(throws: (any Error).self) { try store.membership(project: "demo") }
+                try manager.removeItem(at: database)
+                try manager.moveItem(at: backup, to: database)
+            case .deadline:
+                clock.timer.advance(by: .seconds(31))
+            }
+            try #require(try files.load() == original)
+            try #require(try store.unfinishedRequests() == [id])
+            try #require(try files.interruptedStops().isEmpty)
             surveyRead.resume()
+            await blocker.value
         }
-        clock.arm(delayed: survey == .deadline)
-        io.disconnect()
-        try await waitFor("disconnect observed membership") { clock.sample.entered }
-        let blocker = Task { await member.pauseForegroundRead(surveyRead) }
-        try await waitFor("controller paused before stop survey") { surveyRead.entered }
-        clock.sample.resume()
-        try await waitFor("disconnect registered before controller read") {
-            await daemon.admission.blocksRetry(fixture.owner)
-        }
-        try #require(await guest.code == nil)
-        switch survey {
-        case .normal: break
-        case .recovered:
-            try #require(throws: (any Error).self) { try store.membership(project: "demo") }
-            try manager.removeItem(at: database)
-            try manager.moveItem(at: backup, to: database)
-        case .deadline:
-            clock.timer.advance(by: .seconds(31))
-        }
-        try #require(try files.load() == original)
-        try #require(try store.unfinishedRequests() == [id])
-        try #require(try files.interruptedStops().isEmpty)
-        surveyRead.resume()
-        await blocker.value
         try await handoff.value
         await daemon.endStream(session, io: io)
 

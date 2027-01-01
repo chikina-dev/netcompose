@@ -50,7 +50,9 @@ extension LifecycleRegressionTests {
         let entered = AsyncStream<Void>.makeStream()
         let release = DispatchSemaphore(value: 0)
         defer { release.signal() }
-        let blocker = Task { try await last.holdSurvey(entered: entered.continuation, until: release) }
+        let blocker = Task(executorPreference: DispatchSerialQueue(label: "test.foreground.sibling")) {
+            try await last.holdSurvey(entered: entered.continuation, until: release)
+        }
         for await _ in entered.stream {}
         let disconnect = Task { try await daemon.stopRemainingOwners(in: workspace, original: owners) }
         try await waitFor("foreground stop registered for both owners") {
