@@ -304,6 +304,7 @@ extension ContainerFiles {
                         throw Problem("Live stop superseded: \(service)")
                     }
                 }
+                let priorIntent = intent
                 try records.supersedeRestart(intent, service: target.service)
                 switch order {
                 case .admitted: try intent.requestStop(group)
@@ -314,6 +315,15 @@ extension ContainerFiles {
                     intent.applyStop()
                 }
                 try records.saveManualState(intent, at: key)
+                if case .admitted = order {
+                    try Migration.recordStop(
+                        project: project,
+                        service: target.service,
+                        prior: priorIntent,
+                        stopped: intent,
+                        in: records
+                    )
+                }
                 accepted[target.service] = target.id
             }
 
@@ -339,9 +349,17 @@ extension ContainerFiles {
                         continue
                     }
                     try records.checkDisk(intent, project: metadata.id, service: name)
+                    let priorIntent = intent
                     try records.supersedeRestart(intent, service: name)
                     try intent.requestStop(group)
                     try records.saveManualState(intent, at: key)
+                    try Migration.recordStop(
+                        project: project,
+                        service: name,
+                        prior: priorIntent,
+                        stopped: intent,
+                        in: records
+                    )
                     accepted[name] = id
                 }
             }

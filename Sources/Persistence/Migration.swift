@@ -153,6 +153,28 @@ struct Migration {
         }
     }
 
+    // A stop can be accepted after the switch while the old disk is still
+    // awaiting cleanup. Advance only the matching intent in the stop transaction.
+    static func recordStop(
+        project: String,
+        service: String,
+        prior: Intent,
+        stopped: Intent,
+        in rows: Records
+    ) throws {
+        let key = Key<MigrationPlan>("migration", project)
+        guard case .available(let plan) = try rows.inspect(key), plan.switched,
+            plan.verified[service] == prior,
+            plan.services[service] == prior.id, stopped.id == prior.id, stopped.manuallyStopped,
+            stopped.storage == prior.storage, stopped.configurationDigest == prior.configurationDigest,
+            stopped.head?.operation != nil, stopped.commandRevision > prior.commandRevision,
+            try rows.get(Key<Intent>("containers/" + project, service)) == stopped
+        else { return }
+        var next = plan
+        next.verified[service] = stopped
+        try rows.replace(key, matching: plan, with: next)
+    }
+
     /// A renamed copy before SQL publication still belongs to the original
     /// checkpoint. It cannot identify a sibling with the same service name.
     static func ownsMovedCopy(_ saved: Configuration, at folder: URL, in home: URL) throws -> Bool {

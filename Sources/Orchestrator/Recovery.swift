@@ -782,6 +782,13 @@ extension Daemon {
             try store.requireIndexedStorage(project: command.project)
             try permission.recheck(in: store, clock: clock)
             try store.resumeMigration(project: command.project)
+            // The command was selected before these service IDs existed.
+            // A fresh selection must authorize work on the imported project.
+            if permission.projectID == nil, try store.membership(project: command.project) != nil {
+                throw Problem(
+                    "Imported \(command.project). Run the command again to select the imported services."
+                )
+            }
         }
         return try await prepareMembers(command, snapshot: snapshot)
     }

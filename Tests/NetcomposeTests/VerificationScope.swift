@@ -699,6 +699,7 @@ func verificationScope() -> [String] {
         "boundary/executed/catalog/missingPeer",
         "boundary/constructed/inventory/writingDisk",
         "boundary/executed/inventory/busySource",
+        "boundary/executed/storage/stopDuringCleanup",
         "boundary/constructed/migration/partial/rootfs.ext4",
         "boundary/constructed/migration/partial/stdout.log",
         "boundary/constructed/migration/partial/stderr.log",

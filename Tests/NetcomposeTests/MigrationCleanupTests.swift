@@ -444,6 +444,10 @@ extension MigrationCleanupTests {
             try await daemon.restore(StartupCleanup.run(in: home))
             try #require(try files.projectIdentity() == nil)
             try #require(await runtime.launchRequests == 0)
+            let initial = await daemon.handle(fixture.request(.project(.start, nil, ["app"])))
+            try #require(initial.code == 1 && initial.stderr.contains("Imported demo"), "\(initial.stderr)")
+            try #require(try files.load()?.id.description == recorded[0])
+            try #require(await runtime.launchRequests == 0)
             let result = await daemon.handle(fixture.request(.project(.start, nil, ["app"])))
             try #require(result.code == 0, "\(result.stderr)")
             try #require(await runtime.launchRequests == 1)
@@ -453,6 +457,41 @@ extension MigrationCleanupTests {
         try #require(record.id.description == recorded[0])
         try #require(try StorageIdentity(in: files.directory) == physical)
         try #require(!manager.fileExists(atPath: original.path))
+        try trial.finish(.passed)
+    }
+}
+
+extension MigrationCleanupTests {
+    @Test func acceptedStopSurvivesInterruptedSourceCleanup() async throws {
+        let trial = try Evidence.Trial(["boundary/executed/storage/stopDuringCleanup"])
+        defer { try? manager.removeItem(at: home) }
+        let files = try prepare()
+        let old = files.parent.appendingPathComponent("app")
+        let source = old.appendingPathComponent("rootfs.ext4")
+        try manager.setAttributes([.posixPermissions: 0o500], ofItemAtPath: old.path)
+        let fixture = RecoveryContractTests()
+        let runtime = FakeRuntime()
+        let daemon = Daemon(
+            home: home,
+            runtime: runtime,
+            catalog: try await fixture.makeCatalog(in: home),
+            clock: ManualClock(deliverAlarms: false)
+        )
+        try await daemon.restore(StartupCleanup.run(in: home))
+        let id = try #require(try files.load()?.id)
+        let stop = await daemon.handle(fixture.request(.project(.stop, nil, ["app"])))
+        try #require(stop.code == 0, "\(stop.stderr)")
+        try #require(try files.load()?.manuallyStopped == true)
+        try #require(try Data(contentsOf: source) == Data("rootfs.ext4".utf8))
+        try #require(await runtime.launchRequests == 0)
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: old.path)
+        let start = await daemon.handle(fixture.request(.project(.start, nil, ["app"])))
+        try #require(start.code == 0, "\(start.stderr)")
+        try #require(try files.load()?.id == id)
+        try #require(await runtime.launchRequests == 1)
+        try #require(!manager.fileExists(atPath: source.path))
+        try #require(try files.db.read { try $0.keys("migration").isEmpty })
+        try await daemon.shutdown()
         try trial.finish(.passed)
     }
 }
